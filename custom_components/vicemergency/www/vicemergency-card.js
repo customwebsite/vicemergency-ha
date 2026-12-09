@@ -482,16 +482,14 @@ class VicEmergencyCard extends HTMLElement {
             <div class="ve-incident-meta">
               <span class="ve-incident-cat" style="color: ${groupMeta.colour || "#666"}">${this._esc(displayCat)}</span>
               ${meta}
+              ${dist ? `<span class="ve-incident-dist">${this._esc(dist)}</span>` : ""}
+              ${parseInt(inc.resources, 10) > 0 ? `<span class="ve-incident-resources">🚒 ${this._esc(inc.resources)}</span>` : ""}
             </div>
             ${adviceText ? `<div class="ve-advice">${this._esc(adviceText)}</div>` : ""}
             ${when || link ? `<div class="ve-incident-sub">
               ${when ? `<span>${isWarning ? "Issued" : "Updated"} ${this._esc(when)}</span>` : ""}
               ${link ? `<a href="${this._esc(link)}" target="_blank" rel="noopener">${isWarning ? "Full warning" : (isQuake ? "Details" : "More info")}</a>` : ""}
             </div>` : ""}
-          </div>
-          <div class="ve-incident-right">
-            ${parseInt(inc.resources, 10) > 0 ? `<span class="ve-incident-resources">🚒 ${this._esc(inc.resources)}</span>` : ""}
-            <span class="ve-incident-dist">${this._esc(dist)}</span>
           </div>
         </div>
       `;
@@ -940,6 +938,12 @@ class VicEmergencyCard extends HTMLElement {
       .ve-coal-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .ve-incident-sub { flex-wrap: wrap; }
       .ve-incident-body, .ve-incident-body * { overflow-wrap: anywhere; }
+      /* Readable titles: full width, wrap instead of "…", larger text */
+      .ve-incident-title { font-size: 1.05em; font-weight: 600; line-height: 1.3; white-space: normal; overflow: visible; text-overflow: clip; }
+      .ve-incident-meta { font-size: 0.85em; align-items: baseline; }
+      .ve-incident-meta .ve-incident-dist { margin-left: auto; font-size: 1em; }
+      .ve-advice { font-size: 0.85em; }
+      .ve-incident-sub { font-size: 0.8em; }
     `;
   }
 }
@@ -1070,12 +1074,100 @@ class VicEmergencyCardEditor extends HTMLElement {
   }
 }
 
+
+// ───────────────────────────────────────────────────────────────
+// Tap-to-unlock wrapper: holds any card (e.g. the map) still until the
+// user taps it, so scrolling the page on a phone never pans or zooms it.
+// Locks again after 30 s without interaction or on a tap elsewhere.
+//   type: custom:vicemergency-lock-card
+//   card: { type: map, ... }
+//   relock_seconds: 30   (optional)
+// ───────────────────────────────────────────────────────────────
+
+class VicEmergencyLockCard extends HTMLElement {
+  setConfig(config) {
+    if (!config || !config.card) throw new Error("Please define 'card' (the card to lock)");
+    this._config = config;
+    this._relockMs = (config.relock_seconds ?? 30) * 1000;
+    this._card = null;
+    this._build();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (this._card) this._card.hass = hass;
+  }
+
+  getCardSize() {
+    return this._card && this._card.getCardSize ? this._card.getCardSize() : 6;
+  }
+
+  getGridOptions() {
+    return this._card && this._card.getGridOptions ? this._card.getGridOptions() : { columns: 12, rows: 6 };
+  }
+
+  async _build() {
+    this.innerHTML = `
+      <style>
+        vicemergency-lock-card { display: block; height: 100%; }
+        .ve-lock { position: relative; height: 100%; }
+        .ve-lock-cover {
+          position: absolute; inset: 0; z-index: 5; cursor: pointer;
+          display: flex; align-items: flex-end; justify-content: center;
+          padding-bottom: 12px; background: transparent; border-radius: var(--ha-card-border-radius, 12px);
+        }
+        .ve-lock-hint {
+          font-size: 0.8em; padding: 4px 10px; border-radius: 12px;
+          background: rgba(0,0,0,0.55); color: #fff; pointer-events: none;
+        }
+        .ve-lock--open .ve-lock-cover { display: none; }
+      </style>
+      <div class="ve-lock"><div class="ve-lock-cover"><span class="ve-lock-hint">Tap to move the map</span></div></div>`;
+    const wrap = this.querySelector(".ve-lock");
+    this.querySelector(".ve-lock-cover").addEventListener("click", (e) => {
+      e.stopPropagation();
+      this._unlock();
+    });
+    ["pointerdown", "wheel", "touchstart"].forEach((t) =>
+      wrap.addEventListener(t, () => this._armRelock(), { passive: true }));
+    this._outside = (e) => {
+      if (wrap.classList.contains("ve-lock--open") && !e.composedPath().includes(this)) this._lock();
+    };
+    const helpers = await window.loadCardHelpers();
+    this._card = await helpers.createCardElement(this._config.card);
+    if (this._hass) this._card.hass = this._hass;
+    wrap.prepend(this._card);
+  }
+
+  _unlock() {
+    this.querySelector(".ve-lock").classList.add("ve-lock--open");
+    document.addEventListener("pointerdown", this._outside, true);
+    this._armRelock();
+  }
+
+  _lock() {
+    clearTimeout(this._timer);
+    this.querySelector(".ve-lock")?.classList.remove("ve-lock--open");
+    document.removeEventListener("pointerdown", this._outside, true);
+  }
+
+  _armRelock() {
+    clearTimeout(this._timer);
+    if (this._relockMs > 0) this._timer = setTimeout(() => this._lock(), this._relockMs);
+  }
+
+  disconnectedCallback() {
+    this._lock();
+  }
+}
+
 // ───────────────────────────────────────────────────────────────
 // Registration
 // ───────────────────────────────────────────────────────────────
 
 customElements.define("vicemergency-card", VicEmergencyCard);
 customElements.define("vicemergency-card-editor", VicEmergencyCardEditor);
+customElements.define("vicemergency-lock-card", VicEmergencyLockCard);
 
 window.customCards = window.customCards || [];
 window.customCards.push({
@@ -1083,4 +1175,10 @@ window.customCards.push({
   name: "VicEmergency Card",
   preview: true,
   description: "Victorian emergency incidents and warnings, earthquakes, category breakdown, and coal generator / reserve status.",
+});
+
+window.customCards.push({
+  type: "vicemergency-lock-card",
+  name: "VicEmergency tap-to-unlock wrapper",
+  description: "Holds a card (e.g. a map) still until tapped, so page scrolling never moves it.",
 });
