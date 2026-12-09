@@ -16,7 +16,6 @@ from __future__ import annotations
 from typing import Any
 
 from homeassistant.components.binary_sensor import (
-    BinarySensorDeviceClass,
     BinarySensorEntity,
 )
 from homeassistant.core import HomeAssistant
@@ -56,7 +55,9 @@ async def async_setup_entry(
 class VicEmergencyGroupBinarySensor(VicEmergencyZoneEntity, BinarySensorEntity):
     """Binary sensor — ON when any incident of a category group is active."""
 
-    _attr_device_class = BinarySensorDeviceClass.SAFETY
+    # No device class: an outside-world event, not a fault or safety sensor of
+    # this home, so HA's Maintenance/Security summaries don't count it.
+    _attr_device_class = None
 
     def __init__(self, coordinator, entry, zone_name: str, group: str) -> None:
         super().__init__(coordinator, entry, zone_name)
@@ -74,7 +75,9 @@ class VicEmergencyGroupBinarySensor(VicEmergencyZoneEntity, BinarySensorEntity):
 class VicEmergencyHomeInsideBinarySensor(VicEmergencyZoneEntity, BinarySensorEntity):
     """ON when the zone's location is inside any warning area."""
 
-    _attr_device_class = BinarySensorDeviceClass.SAFETY
+    # No device class: an outside-world event, not a fault or safety sensor of
+    # this home, so HA's Maintenance/Security summaries don't count it.
+    _attr_device_class = None
     _attr_icon = "mdi:home-alert"
 
     def __init__(self, coordinator, entry, zone_name: str) -> None:
@@ -103,7 +106,9 @@ class VicEmergencyHomeInsideBinarySensor(VicEmergencyZoneEntity, BinarySensorEnt
 class VicEmergencyWarningAlertBinarySensor(VicEmergencyZoneEntity, BinarySensorEntity):
     """ON when a warning at or above the zone's alert level applies."""
 
-    _attr_device_class = BinarySensorDeviceClass.SAFETY
+    # No device class: an outside-world event, not a fault or safety sensor of
+    # this home, so HA's Maintenance/Security summaries don't count it.
+    _attr_device_class = None
     _attr_icon = "mdi:alert"
 
     def __init__(self, coordinator, entry, zone_name: str) -> None:
@@ -137,9 +142,12 @@ class VicEmergencyWarningAlertBinarySensor(VicEmergencyZoneEntity, BinarySensorE
 
 
 class VicEmergencyFeedStaleBinarySensor(VicEmergencyZoneEntity, BinarySensorEntity):
+    _attr_icon = "mdi:rss-off"
     """Diagnostic: ON when the incident data shown is not current."""
 
-    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    # No device class: an outside-world event, not a fault or safety sensor of
+    # this home, so HA's Maintenance/Security summaries don't count it.
+    _attr_device_class = None
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(self, coordinator, entry, zone_name: str) -> None:
@@ -168,7 +176,9 @@ class VicEmergencyFeedStaleBinarySensor(VicEmergencyZoneEntity, BinarySensorEnti
 class AemoReserveWarningBinarySensor(AemoEntity, BinarySensorEntity):
     """ON when AEMO has declared an actual LOR2/LOR3 for Victoria (last 12 h)."""
 
-    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    # No device class: an outside-world event, not a fault or safety sensor of
+    # this home, so HA's Maintenance/Security summaries don't count it.
+    _attr_device_class = None
     _attr_icon = "mdi:transmission-tower-off"
 
     def __init__(self, coordinator, entry, zone_name: str) -> None:
@@ -195,7 +205,9 @@ class AemoReserveWarningBinarySensor(AemoEntity, BinarySensorEntity):
 class AemoCoalUnitDownBinarySensor(AemoEntity, BinarySensorEntity):
     """ON when at least one Victorian coal unit is down (< 10 MW)."""
 
-    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    # No device class: an outside-world event, not a fault or safety sensor of
+    # this home, so HA's Maintenance/Security summaries don't count it.
+    _attr_device_class = None
     _attr_icon = "mdi:factory"
 
     def __init__(self, coordinator, entry, zone_name: str) -> None:
