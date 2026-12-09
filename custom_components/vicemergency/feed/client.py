@@ -1,13 +1,14 @@
 """Async HTTP client for the VicEmergency data feeds.
 
-Implements three-tier fallback: GeoJSON -> JSON -> XML
-with failure counting and sustained fallback mode.
+Implements the widget's three-tier fallback: GeoJSON -> JSON -> XML, trying
+the primary feed first on every poll.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime
 
 import aiohttp
 
@@ -16,10 +17,16 @@ from ..const import (
     FEED_URL_FALLBACK_XML,
     FEED_URL_PRIMARY,
     PRIMARY_FAIL_THRESHOLD,
-    PRIMARY_RETRY_INTERVAL,
+    QUAKE_FEED_URL,
 )
 from .entry import VicEmergencyIncident
-from .parser import parse_geojson, parse_json_fallback, parse_xml_fallback
+from .parser import (
+    geojson_last_updated,
+    parse_geojson,
+    parse_json_fallback,
+    parse_xml_fallback,
+)
+from .quakes import parse_quakes
 
 _LOGGER = logging.getLogger(__name__)
 _TIMEOUT = aiohttp.ClientTimeout(total=30)
@@ -39,6 +46,7 @@ class VicEmergencyFeedClient:
         self._last_error: str | None = None
         self._active_endpoint: str = "primary"
         self._fallback_active: bool = False
+        self._last_published: datetime | None = None
 
     @property
     def primary_fail_count(self) -> int:
@@ -55,6 +63,11 @@ class VicEmergencyFeedClient:
     @property
     def last_error(self) -> str | None:
         return self._last_error
+
+    @property
+    def last_published(self) -> datetime | None:
+        """When VicEmergency last published the primary feed (None on fallbacks)."""
+        return self._last_published
 
     async def fetch(self) -> list[VicEmergencyIncident]:
         """Fetch incidents from the best available endpoint."""
@@ -76,6 +89,7 @@ class VicEmergencyFeedClient:
         raw = json.loads(text)
         incidents = parse_geojson(raw)
         self._validate_response(incidents, "primary")
+        self._last_published = geojson_last_updated(raw)
         return incidents
 
     async def _fetch_fallbacks(self) -> list[VicEmergencyIncident]:
@@ -88,8 +102,9 @@ class VicEmergencyFeedClient:
             self._validate_response(incidents, "fallback_json")
             self._active_endpoint = "fallback_json"
             self._fallback_active = True
+            self._last_published = None
             return incidents
-        except Exception as err:
+        except Exception as err:  # noqa: BLE001
             _LOGGER.debug("JSON fallback failed: %s", err)
 
         # Tier 3: XML fallback
@@ -100,11 +115,17 @@ class VicEmergencyFeedClient:
             self._validate_response(incidents, "fallback_xml")
             self._active_endpoint = "fallback_xml"
             self._fallback_active = True
+            self._last_published = None
             return incidents
-        except Exception as err:
+        except Exception as err:  # noqa: BLE001
             self._last_error = f"All feed tiers failed. Last: {err}"
-            _LOGGER.error("All VicEmergency feed endpoints failed")
+            _LOGGER.warning("All VicEmergency feed endpoints failed: %s", err)
             raise FeedFetchError(self._last_error) from err
+
+    async def fetch_quakes(self, now: datetime) -> list[VicEmergencyIncident]:
+        """Fetch Geoscience Australia's 7-day earthquake feed (all of it)."""
+        text = await self._http_get(QUAKE_FEED_URL)
+        return parse_quakes(json.loads(text), now)
 
     async def _http_get(self, url: str) -> str:
         async with self._session.get(url, timeout=_TIMEOUT) as resp:
@@ -127,12 +148,9 @@ class VicEmergencyFeedClient:
             )
 
     def _should_try_primary(self) -> bool:
-        if self._primary_fail_count < PRIMARY_FAIL_THRESHOLD:
-            return True
-        if self._cycle_count % PRIMARY_RETRY_INTERVAL == 0:
-            _LOGGER.debug("Sustained fallback: periodic primary retry (cycle %d)", self._cycle_count)
-            return True
-        return False
+        # As the widget: try the primary GeoJSON feed first on every poll, so
+        # it is used again as soon as it recovers
+        return True
 
     def _on_primary_success(self) -> None:
         if self._primary_fail_count > 0:
