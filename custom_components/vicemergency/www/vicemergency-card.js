@@ -923,10 +923,14 @@ class VicEmergencyCard extends HTMLElement {
       /* ── Narrow screens (iPhone): nothing may spill past the card ── */
       vicemergency-card { display: block; container-type: inline-size; }
       vicemergency-card ha-card { overflow: hidden; }
-      .ve-categories { grid-template-columns: repeat(auto-fit, minmax(62px, 1fr)); }
-      .ve-chip { min-width: 0; overflow: hidden; }
-      .ve-chip-label { display: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      @container (min-width: 420px) { .ve-chip-label { display: inline; } }
+      /* Category tiles: always show their name; 2 per row on a phone, 4 when wide */
+      .ve-categories { grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); }
+      .ve-chip { min-width: 0; overflow: hidden; padding: 10px 12px; gap: 8px; }
+      .ve-chip ha-icon { --mdc-icon-size: 22px; }
+      .ve-chip-count { font-size: 1.15em; }
+      .ve-chip-label { display: inline; min-width: 0; font-size: 0.9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .ve-chip:not(.ve-chip--active) { opacity: 0.7; }
+      .ve-chip-label { color: var(--primary-text-color); }
       .ve-incident { min-width: 0; }
       .ve-incident-meta { flex-wrap: wrap; row-gap: 2px; min-width: 0; }
       .ve-incident-meta > * { min-width: 0; overflow-wrap: anywhere; }
