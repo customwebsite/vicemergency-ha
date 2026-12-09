@@ -921,6 +921,25 @@ class VicEmergencyCard extends HTMLElement {
         display: flex; gap: 10px; font-size: 0.72em; color: var(--secondary-text-color); margin-top: 2px;
       }
       .ve-incident-sub a { color: var(--primary-color); text-decoration: none; }
+
+      /* ── Narrow screens (iPhone): nothing may spill past the card ── */
+      vicemergency-card { display: block; container-type: inline-size; }
+      vicemergency-card ha-card { overflow: hidden; }
+      .ve-categories { grid-template-columns: repeat(auto-fit, minmax(62px, 1fr)); }
+      .ve-chip { min-width: 0; overflow: hidden; }
+      .ve-chip-label { display: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      @container (min-width: 420px) { .ve-chip-label { display: inline; } }
+      .ve-incident { min-width: 0; }
+      .ve-incident-meta { flex-wrap: wrap; row-gap: 2px; min-width: 0; }
+      .ve-incident-meta > * { min-width: 0; overflow-wrap: anywhere; }
+      .ve-incident-right { max-width: 34%; }
+      .ve-incident-dist, .ve-incident-resources { white-space: normal; text-align: right; }
+      .ve-header, .ve-footer, .ve-footer-links, .ve-filter-bar, .ve-inside { flex-wrap: wrap; min-width: 0; }
+      .ve-inside-link { white-space: normal; }
+      .ve-coal-unit { grid-template-columns: minmax(0, 7.5em) minmax(0, 1fr) 3em; }
+      .ve-coal-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .ve-incident-sub { flex-wrap: wrap; }
+      .ve-incident-body, .ve-incident-body * { overflow-wrap: anywhere; }
     `;
   }
 }

@@ -97,7 +97,11 @@ async def _async_ensure_card_registered(hass: HomeAssistant) -> None:
         return
 
     url_path = f"/{DOMAIN}_ui"
-    card_url = f"{url_path}/vicemergency-card.js"
+    # Versioned URL so browsers and the iPhone app fetch the new card after an upgrade
+    from homeassistant.loader import async_get_integration
+
+    version = (await async_get_integration(hass, DOMAIN)).version
+    card_url = f"{url_path}/vicemergency-card.js?v={version}"
 
     try:
         from homeassistant.components.http import StaticPathConfig
@@ -125,6 +129,10 @@ async def _async_ensure_card_registered(hass: HomeAssistant) -> None:
                 resources.loaded = True
             for item in resources.async_items():
                 if item.get("url", "").startswith(f"/{DOMAIN}_ui/"):
+                    if item["url"] != card_url:
+                        await resources.async_update_item(
+                            item["id"], {"res_type": "module", "url": card_url}
+                        )
                     data["card_registered"] = True
                     return
 
