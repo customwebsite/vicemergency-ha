@@ -28,11 +28,61 @@
     "step": {
       "init": {
         "title": "VicEmergency Options",
+        "description": "Warning events (vicemergency_warning) fire once per new or escalated warning at or above the alert level, and always when your location is inside a warning area.",
         "data": {
           "radius": "Watch zone radius (km)",
           "scan_interval": "Update interval (seconds)",
           "exclude_categories": "Exclude category groups",
-          "include_statewide": "Include statewide incidents"
+          "include_statewide": "Include statewide incidents",
+          "alert_level": "Lowest warning level that alerts",
+          "show_earthquakes": "Include earthquakes (Geoscience Australia)",
+          "quake_min_magnitude": "Smallest earthquake magnitude",
+          "quake_max_age_hours": "Earthquakes from the last (hours)",
+          "aemo_enabled": "Victorian coal generators and reserve (AEMO)",
+          "aemo_scan_interval": "AEMO update interval (seconds)"
+        },
+        "data_description": {
+          "alert_level": "Sets the Warning Alert binary sensor and the vicemergency_warning event.",
+          "aemo_enabled": "Adds a Grid device with Yallourn / Loy Yang output and Lack of Reserve (LOR) sensors. Enable it on one zone only.",
+          "aemo_scan_interval": "Dispatch data is published every 5 minutes. Use a longer interval on a slow or busy network.",
+          "quake_max_age_hours": "The feed covers the last 7 days (168 hours)."
+        }
+      }
+    }
+  },
+  "selector": {
+    "alert_level": {
+      "options": {
+        "advice": "Advice",
+        "watch_and_act": "Watch and Act",
+        "emergency_warning": "Emergency Warning"
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "highest_warning": {
+        "state": {
+          "none": "None",
+          "advice": "Advice",
+          "watch_and_act": "Watch and Act",
+          "emergency_warning": "Emergency Warning"
+        }
+      },
+      "feed_status": {
+        "state": {
+          "ok": "OK",
+          "degraded": "Backup feed",
+          "stale": "Stale",
+          "failed": "Failed"
+        }
+      },
+      "lack_of_reserve": {
+        "state": {
+          "none": "No reserve warning",
+          "lor1": "LOR1",
+          "lor2": "LOR2",
+          "lor3": "LOR3"
         }
       }
     }

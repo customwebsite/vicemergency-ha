@@ -1,30 +1,54 @@
 """VicEmergency integration for Home Assistant.
 
-Monitors incidents and warnings from the VicEmergency GeoJSON feed
-with support for multiple monitoring zones.
+Monitors incidents and warnings from the VicEmergency GeoJSON feed (plus
+Geoscience Australia earthquakes) with support for multiple monitoring zones,
+and optionally Victoria's coal generators and Lack of Reserve notices from AEMO.
 """
 
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.storage import Store
+from homeassistant.helpers.typing import ConfigType
 
+from .aemo_coordinator import AemoCoordinator
 from .const import (
+    CONF_AEMO_ENABLED,
+    CONF_AEMO_SCAN_INTERVAL,
+    CONF_ALERT_LEVEL,
     CONF_EXCLUDE_CATEGORIES,
     CONF_INCLUDE_STATEWIDE,
     CONF_NAME,
+    CONF_QUAKE_MAX_AGE_H,
+    CONF_QUAKE_MIN_MAG,
     CONF_RADIUS,
     CONF_SCAN_INTERVAL,
+    CONF_SHOW_EARTHQUAKES,
+    DEFAULT_AEMO_ENABLED,
+    DEFAULT_AEMO_SCAN_INTERVAL,
+    DEFAULT_ALERT_LEVEL,
     DEFAULT_NAME,
+    DEFAULT_QUAKE_MAX_AGE_H,
+    DEFAULT_QUAKE_MIN_MAG,
     DEFAULT_RADIUS,
     DEFAULT_SCAN_INTERVAL,
+    DEFAULT_SHOW_EARTHQUAKES,
     DOMAIN,
 )
-from .coordinator import VicEmergencyCoordinator, ZoneConfig
+from .coordinator import (
+    ALERT_STORE_KEY,
+    ALERT_STORE_VERSION,
+    VicEmergencyCoordinator,
+    ZoneConfig,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -34,28 +58,48 @@ PLATFORMS: list[Platform] = [
     Platform.GEO_LOCATION,
 ]
 
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
-async def async_setup(hass: HomeAssistant, config: dict) -> bool:
+
+@dataclass
+class VicEmergencyRuntimeData:
+    """Per-entry runtime data."""
+
+    coordinator: VicEmergencyCoordinator
+    zone_config: ZoneConfig
+    aemo: AemoCoordinator | None
+
+
+type VicEmergencyConfigEntry = ConfigEntry[VicEmergencyRuntimeData]
+
+
+def _domain_data(hass: HomeAssistant) -> dict:
+    return hass.data.setdefault(
+        DOMAIN,
+        {"coordinator": None, "aemo": None, "entries": {}, "card_registered": False},
+    )
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up the VicEmergency integration (once, not per entry)."""
-    hass.data.setdefault(DOMAIN, {"coordinator": None, "entries": {}, "card_registered": False})
+    _domain_data(hass)
     return True
 
 
 async def _async_ensure_card_registered(hass: HomeAssistant) -> None:
     """Register the Lovelace card static path and resource (once)."""
-    data = hass.data[DOMAIN]
+    data = _domain_data(hass)
     if data.get("card_registered"):
         return
 
     card_dir = Path(__file__).parent / "www"
-    if not card_dir.is_dir():
+    if not await hass.async_add_executor_job(card_dir.is_dir):
         return
 
     url_path = f"/{DOMAIN}_ui"
     card_url = f"{url_path}/vicemergency-card.js"
 
     try:
-        # Register static file path
         from homeassistant.components.http import StaticPathConfig
 
         await hass.http.async_register_static_paths(
@@ -72,7 +116,13 @@ async def _async_ensure_card_registered(hass: HomeAssistant) -> None:
         )
 
         resources = hass.data.get("lovelace_resources")
+        if resources is None:
+            lovelace = hass.data.get("lovelace")
+            resources = getattr(lovelace, "resources", None)
         if isinstance(resources, ResourceStorageCollection):
+            if not resources.loaded:
+                await resources.async_load()
+                resources.loaded = True
             for item in resources.async_items():
                 if item.get("url", "").startswith(f"/{DOMAIN}_ui/"):
                     data["card_registered"] = True
@@ -86,9 +136,27 @@ async def _async_ensure_card_registered(hass: HomeAssistant) -> None:
     data["card_registered"] = True
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+def _zone_config(entry: ConfigEntry) -> ZoneConfig:
+    opts = entry.options
+    return ZoneConfig(
+        entry_id=entry.entry_id,
+        name=entry.data.get(CONF_NAME, DEFAULT_NAME),
+        latitude=entry.data["latitude"],
+        longitude=entry.data["longitude"],
+        radius_km=float(opts.get(CONF_RADIUS, entry.data.get(CONF_RADIUS, DEFAULT_RADIUS))),
+        exclude_categories=list(opts.get(CONF_EXCLUDE_CATEGORIES, [])),
+        include_statewide=opts.get(CONF_INCLUDE_STATEWIDE, True),
+        scan_interval=int(opts.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)),
+        show_earthquakes=opts.get(CONF_SHOW_EARTHQUAKES, DEFAULT_SHOW_EARTHQUAKES),
+        quake_min_magnitude=float(opts.get(CONF_QUAKE_MIN_MAG, DEFAULT_QUAKE_MIN_MAG)),
+        quake_max_age_hours=float(opts.get(CONF_QUAKE_MAX_AGE_H, DEFAULT_QUAKE_MAX_AGE_H)),
+        alert_level=opts.get(CONF_ALERT_LEVEL, DEFAULT_ALERT_LEVEL),
+    )
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: VicEmergencyConfigEntry) -> bool:
     """Set up a VicEmergency zone from a config entry."""
-    data = hass.data[DOMAIN]
+    data = _domain_data(hass)
 
     # Register the card (once, never blocks loading)
     try:
@@ -96,52 +164,87 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except Exception:  # noqa: BLE001
         _LOGGER.debug("Card registration skipped", exc_info=True)
 
-    zone_config = ZoneConfig(
-        entry_id=entry.entry_id,
-        name=entry.data.get(CONF_NAME, DEFAULT_NAME),
-        latitude=entry.data["latitude"],
-        longitude=entry.data["longitude"],
-        radius_km=entry.options.get(CONF_RADIUS, entry.data.get(CONF_RADIUS, DEFAULT_RADIUS)),
-        exclude_categories=entry.options.get(CONF_EXCLUDE_CATEGORIES, []),
-        include_statewide=entry.options.get(CONF_INCLUDE_STATEWIDE, True),
-        scan_interval=int(entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)),
-    )
+    zone_config = _zone_config(entry)
 
     coordinator: VicEmergencyCoordinator | None = data["coordinator"]
     if coordinator is None:
         coordinator = VicEmergencyCoordinator(hass, zone_config.scan_interval)
         data["coordinator"] = coordinator
 
-    coordinator.add_zone(zone_config)
+    await coordinator.async_add_zone(zone_config)
+    await coordinator.async_refresh()
+    if not coordinator.has_data:
+        coordinator.remove_zone(entry.entry_id)
+        if coordinator.is_empty:
+            await coordinator.async_shutdown()
+            data["coordinator"] = None
+        raise ConfigEntryNotReady(
+            f"VicEmergency feed unavailable: {coordinator.feed_client.last_error}"
+        )
 
-    data["entries"][entry.entry_id] = {
-        "coordinator": coordinator,
-        "zone_config": zone_config,
-    }
+    # AEMO (Victorian coal generators + Lack of Reserve): own coordinator and interval
+    aemo: AemoCoordinator | None = None
+    if entry.options.get(CONF_AEMO_ENABLED, DEFAULT_AEMO_ENABLED):
+        aemo = data["aemo"]
+        if aemo is None:
+            aemo = AemoCoordinator(hass)
+            data["aemo"] = aemo
+        aemo.add_user(
+            entry.entry_id,
+            int(entry.options.get(CONF_AEMO_SCAN_INTERVAL, DEFAULT_AEMO_SCAN_INTERVAL)),
+        )
+        if aemo.data is None:
+            # NEMWeb downloads can be slow on a busy link — never block setup on them
+            entry.async_create_background_task(
+                hass, aemo.async_refresh(), f"{DOMAIN}_aemo_first_refresh"
+            )
 
-    await coordinator.async_config_entry_first_refresh()
+    entry.runtime_data = VicEmergencyRuntimeData(
+        coordinator=coordinator, zone_config=zone_config, aemo=aemo
+    )
+    data["entries"][entry.entry_id] = entry.runtime_data
+
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
 
     return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: VicEmergencyConfigEntry) -> bool:
     """Unload a VicEmergency zone."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if not unload_ok:
         return False
 
-    data = hass.data[DOMAIN]
+    data = _domain_data(hass)
     coordinator: VicEmergencyCoordinator | None = data["coordinator"]
-
     if coordinator is not None:
         coordinator.remove_zone(entry.entry_id)
         if coordinator.is_empty:
+            await coordinator.async_shutdown()
             data["coordinator"] = None
+
+    aemo: AemoCoordinator | None = data["aemo"]
+    if aemo is not None:
+        aemo.remove_user(entry.entry_id)
+        if aemo.is_empty:
+            await aemo.async_shutdown()
+            data["aemo"] = None
 
     data["entries"].pop(entry.entry_id, None)
     return True
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Forget a deleted zone's alert history."""
+    coordinator: VicEmergencyCoordinator | None = _domain_data(hass)["coordinator"]
+    if coordinator is not None:
+        await coordinator.async_remove_zone_state(entry.entry_id)
+        return
+    store: Store[dict] = Store(hass, ALERT_STORE_VERSION, ALERT_STORE_KEY)
+    state = await store.async_load() or {}
+    if state.pop(entry.entry_id, None) is not None:
+        await store.async_save(state)
 
 
 async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:

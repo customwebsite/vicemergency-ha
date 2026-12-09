@@ -1,7 +1,8 @@
 """Config flow for the VicEmergency integration.
 
 Config flow (immutable): name, location (map picker with radius).
-Options flow (mutable): scan_interval, exclude_categories, include_statewide.
+Options flow (mutable): radius, scan_interval, exclude_categories,
+include_statewide, earthquakes, warning alert level, AEMO grid data.
 """
 
 from __future__ import annotations
@@ -26,6 +27,21 @@ from homeassistant.helpers.selector import (
 )
 
 from .const import (
+    CONF_AEMO_ENABLED,
+    CONF_AEMO_SCAN_INTERVAL,
+    CONF_ALERT_LEVEL,
+    CONF_QUAKE_MAX_AGE_H,
+    CONF_QUAKE_MIN_MAG,
+    CONF_SHOW_EARTHQUAKES,
+    DEFAULT_AEMO_ENABLED,
+    DEFAULT_AEMO_SCAN_INTERVAL,
+    DEFAULT_ALERT_LEVEL,
+    DEFAULT_QUAKE_MAX_AGE_H,
+    DEFAULT_QUAKE_MIN_MAG,
+    DEFAULT_SHOW_EARTHQUAKES,
+    MAX_AEMO_SCAN_INTERVAL,
+    MIN_AEMO_SCAN_INTERVAL,
+    WARNING_LEVELS,
     CONF_EXCLUDE_CATEGORIES,
     CONF_INCLUDE_STATEWIDE,
     CONF_LOCATION,
@@ -95,7 +111,7 @@ class VicEmergencyConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     ) as resp:
                         if resp.status != 200:
                             errors["base"] = "cannot_connect"
-                except Exception:
+                except (aiohttp.ClientError, TimeoutError):
                     errors["base"] = "cannot_connect"
 
             if not errors:
@@ -151,16 +167,13 @@ class VicEmergencyOptionsFlow(config_entries.OptionsFlow):
         if user_input is not None:
             return self.async_create_entry(title="", data=user_input)
 
-        current_radius = self.config_entry.options.get(
+        opts = self.config_entry.options
+        current_radius = opts.get(
             CONF_RADIUS, self.config_entry.data.get(CONF_RADIUS, DEFAULT_RADIUS)
         )
-        current_interval = self.config_entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
-        current_excludes = self.config_entry.options.get(CONF_EXCLUDE_CATEGORIES, [])
-        current_statewide = self.config_entry.options.get(CONF_INCLUDE_STATEWIDE, True)
 
         category_options = [
-            {"value": key, "label": GROUP_FRIENDLY_NAMES[key]}
-            for key in SUMMARY_GROUPS
+            {"value": key, "label": GROUP_FRIENDLY_NAMES[key]} for key in SUMMARY_GROUPS
         ]
 
         return self.async_show_form(
@@ -169,25 +182,76 @@ class VicEmergencyOptionsFlow(config_entries.OptionsFlow):
                 {
                     vol.Optional(CONF_RADIUS, default=current_radius): NumberSelector(
                         NumberSelectorConfig(
-                            min=1, max=500,
-                            step=1, unit_of_measurement="km",
+                            min=1, max=500, step=1, unit_of_measurement="km",
                             mode=NumberSelectorMode.BOX,
                         )
                     ),
-                    vol.Optional(CONF_SCAN_INTERVAL, default=current_interval): NumberSelector(
+                    vol.Optional(
+                        CONF_SCAN_INTERVAL,
+                        default=opts.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
+                    ): NumberSelector(
                         NumberSelectorConfig(
-                            min=MIN_SCAN_INTERVAL, max=MAX_SCAN_INTERVAL,
-                            step=60, unit_of_measurement="seconds",
-                            mode=NumberSelectorMode.BOX,
+                            min=MIN_SCAN_INTERVAL, max=MAX_SCAN_INTERVAL, step=60,
+                            unit_of_measurement="seconds", mode=NumberSelectorMode.BOX,
                         )
                     ),
-                    vol.Optional(CONF_EXCLUDE_CATEGORIES, default=current_excludes): SelectSelector(
+                    vol.Optional(
+                        CONF_EXCLUDE_CATEGORIES,
+                        default=opts.get(CONF_EXCLUDE_CATEGORIES, []),
+                    ): SelectSelector(
                         SelectSelectorConfig(
                             options=category_options, multiple=True,
                             mode=SelectSelectorMode.LIST,
                         )
                     ),
-                    vol.Optional(CONF_INCLUDE_STATEWIDE, default=current_statewide): bool,
+                    vol.Optional(
+                        CONF_INCLUDE_STATEWIDE,
+                        default=opts.get(CONF_INCLUDE_STATEWIDE, True),
+                    ): bool,
+                    vol.Optional(
+                        CONF_ALERT_LEVEL,
+                        default=opts.get(CONF_ALERT_LEVEL, DEFAULT_ALERT_LEVEL),
+                    ): SelectSelector(
+                        SelectSelectorConfig(
+                            options=list(WARNING_LEVELS),
+                            translation_key=CONF_ALERT_LEVEL,
+                            mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                    vol.Optional(
+                        CONF_SHOW_EARTHQUAKES,
+                        default=opts.get(CONF_SHOW_EARTHQUAKES, DEFAULT_SHOW_EARTHQUAKES),
+                    ): bool,
+                    vol.Optional(
+                        CONF_QUAKE_MIN_MAG,
+                        default=opts.get(CONF_QUAKE_MIN_MAG, DEFAULT_QUAKE_MIN_MAG),
+                    ): NumberSelector(
+                        NumberSelectorConfig(
+                            min=0, max=9, step=0.1, mode=NumberSelectorMode.BOX,
+                        )
+                    ),
+                    vol.Optional(
+                        CONF_QUAKE_MAX_AGE_H,
+                        default=opts.get(CONF_QUAKE_MAX_AGE_H, DEFAULT_QUAKE_MAX_AGE_H),
+                    ): NumberSelector(
+                        NumberSelectorConfig(
+                            min=1, max=168, step=1, unit_of_measurement="h",
+                            mode=NumberSelectorMode.BOX,
+                        )
+                    ),
+                    vol.Optional(
+                        CONF_AEMO_ENABLED,
+                        default=opts.get(CONF_AEMO_ENABLED, DEFAULT_AEMO_ENABLED),
+                    ): bool,
+                    vol.Optional(
+                        CONF_AEMO_SCAN_INTERVAL,
+                        default=opts.get(CONF_AEMO_SCAN_INTERVAL, DEFAULT_AEMO_SCAN_INTERVAL),
+                    ): NumberSelector(
+                        NumberSelectorConfig(
+                            min=MIN_AEMO_SCAN_INTERVAL, max=MAX_AEMO_SCAN_INTERVAL, step=60,
+                            unit_of_measurement="seconds", mode=NumberSelectorMode.BOX,
+                        )
+                    ),
                 }
             ),
         )
