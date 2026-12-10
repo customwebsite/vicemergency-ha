@@ -1,9 +1,9 @@
 # VicEmergency Incidents for Home Assistant
 
-[![HACS Validation](https://github.com/customwebsite/vicemergency-ha/actions/workflows/hacs-validate.yml/badge.svg)](https://github.com/customwebsite/vicemergency-ha/actions/workflows/hacs-validate.yml)
+[![Marketplace Validation](https://github.com/customwebsite/vicemergency-ha/actions/workflows/marketplace-validate.yml/badge.svg)](https://github.com/customwebsite/vicemergency-ha/actions/workflows/marketplace-validate.yml)
 [![Hassfest](https://github.com/customwebsite/vicemergency-ha/actions/workflows/hassfest.yml/badge.svg)](https://github.com/customwebsite/vicemergency-ha/actions/workflows/hassfest.yml)
 
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=customwebsite&repository=vicemergency-ha&category=integration)
+[![Open your Home Assistant instance and show this repository in the Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=customwebsite&repository=vicemergency-ha&category=integration)
 
 Monitor Victorian emergency incidents and warnings in Home Assistant using the official [VicEmergency](https://emergency.vic.gov.au) GeoJSON data feed.
 
@@ -35,15 +35,16 @@ Since v1.5.0 the integration matches the [VicEmergency Übersicht widget](https:
 
 ## Installation
 
-### HACS (Recommended)
+### Home Assistant Marketplace (Recommended)
 
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=customwebsite&repository=vicemergency-ha&category=integration)
+Requires Home Assistant 2026.11 or later.
 
-1. Click the badge above, or go to **HACS → Integrations → ⋮ → Custom Repositories**
-2. Add `https://github.com/customwebsite/vicemergency-ha` as an **Integration**
-3. Search for "VicEmergency" in HACS and download it
-4. Restart Home Assistant
-5. Go to **Settings → Devices & Services → Add Integration → VicEmergency**
+[![Open your Home Assistant instance and show this repository in the Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=customwebsite&repository=vicemergency-ha&category=integration)
+
+1. Click the badge above, or go to **Settings → Marketplace**, select **Add from link** in the upper-right corner, enter `https://github.com/customwebsite/vicemergency-ha` and select **Add**. If asked, choose **Integration** as the type
+2. Open **VicEmergency Incidents** in the Marketplace and install it
+3. Restart Home Assistant
+4. Go to **Settings → Devices & Services → Add Integration → VicEmergency**
 
 ### Manual
 

@@ -1,9 +1,9 @@
-name: HACS Validation
+name: Marketplace Validation
 on:
   push:
   pull_request:
 jobs:
-  hacs:
+  validate:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
