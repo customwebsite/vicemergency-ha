@@ -19,12 +19,27 @@ CONF_RADIUS = "radius"
 CONF_SCAN_INTERVAL = "scan_interval"
 CONF_EXCLUDE_CATEGORIES = "exclude_categories"
 CONF_INCLUDE_STATEWIDE = "include_statewide"
+CONF_SHOW_EARTHQUAKES = "show_earthquakes"
+CONF_QUAKE_MIN_MAG = "quake_min_magnitude"
+CONF_QUAKE_MAX_AGE_H = "quake_max_age_hours"
+CONF_ALERT_LEVEL = "alert_level"
+CONF_AEMO_ENABLED = "aemo_enabled"
+CONF_AEMO_SCAN_INTERVAL = "aemo_scan_interval"
 
 DEFAULT_NAME = "VicEmergency"
 DEFAULT_RADIUS = 50.0  # km
 DEFAULT_SCAN_INTERVAL = 300  # 5 minutes
 MIN_SCAN_INTERVAL = 120  # 2 minutes
 MAX_SCAN_INTERVAL = 86400  # 24 hours
+
+DEFAULT_SHOW_EARTHQUAKES = True
+DEFAULT_QUAKE_MIN_MAG = 2.0
+DEFAULT_QUAKE_MAX_AGE_H = 72  # the GA feed covers 7 days
+DEFAULT_ALERT_LEVEL = "watch_and_act"
+DEFAULT_AEMO_ENABLED = True
+DEFAULT_AEMO_SCAN_INTERVAL = 300  # AEMO dispatch SCADA is published every 5 minutes
+MIN_AEMO_SCAN_INTERVAL = 300
+MAX_AEMO_SCAN_INTERVAL = 3600
 
 # ---------------------------------------------------------------------------
 # Feed endpoints
@@ -40,6 +55,26 @@ FEED_URL_FALLBACK_XML = (
     "https://data.emergency.vic.gov.au/Show?pageId=getIncidentXML"
 )
 
+# Geoscience Australia earthquakes — past 7 days, GeoJSON (WFS)
+QUAKE_FEED_URL = (
+    "https://earthquakes.ga.gov.au/geoserver/earthquakes/wfs?service=WFS"
+    "&request=getfeature&typeNames=earthquakes:earthquakes_seven_days"
+    "&outputFormat=application/json"
+)
+QUAKE_ATTRIBUTION = (
+    "Earthquake data © Commonwealth of Australia (Geoscience Australia), CC BY 4.0"
+)
+
+# AEMO NEMWeb public reports
+NEMWEB_BASE = "https://nemweb.com.au/Reports/Current"
+NEMWEB_SCADA_DIR = f"{NEMWEB_BASE}/Dispatch_SCADA/"
+NEMWEB_MTPASA_DIR = f"{NEMWEB_BASE}/MTPASA_DUIDAvailability/"
+NEMWEB_NOTICE_DIR = f"{NEMWEB_BASE}/Market_Notice/"
+AEMO_ATTRIBUTION = "Data from AEMO NEMWeb (Australian Energy Market Operator)"
+
+# A feed whose own "lastUpdated" is older than this is reported as stale
+FEED_STALE_MINUTES = 30
+
 # ---------------------------------------------------------------------------
 # Feed types to exclude by default (informational, not active incidents)
 # ---------------------------------------------------------------------------
@@ -53,7 +88,6 @@ DEFAULT_EXCLUDED_FEEDTYPES: set[str] = {
 # ---------------------------------------------------------------------------
 
 PRIMARY_FAIL_THRESHOLD = 3
-PRIMARY_RETRY_INTERVAL = 10
 STALENESS_WINDOW = 3600  # 60 minutes
 
 # ---------------------------------------------------------------------------
@@ -79,7 +113,7 @@ CATEGORY_GROUPS: dict[str, str] = {
     "Damaging Winds": "storm_weather",
     "Tornado/Cyclone": "storm_weather",
     "Met": "storm_weather",
-    "Earthquake": "storm_weather",
+    "Earthquake": "quake",
     "Tsunami": "storm_weather",
     "Landslide": "storm_weather",
     "Vehicle Accident": "transport",
@@ -120,6 +154,7 @@ SUMMARY_GROUPS: list[str] = [
     "transport",
     "hazmat_health",
     "outages_closures",
+    "quake",
 ]
 
 GROUP_FRIENDLY_NAMES: dict[str, str] = {
@@ -129,6 +164,7 @@ GROUP_FRIENDLY_NAMES: dict[str, str] = {
     "transport": "Transport",
     "hazmat_health": "Hazmat & Health",
     "outages_closures": "Outages & Closures",
+    "quake": "Quake",
 }
 
 # ---------------------------------------------------------------------------
@@ -180,6 +216,7 @@ CATEGORY_ICONS: dict[str, str] = {
     "Beach Closure": "mdi:beach",
     "School Closure": "mdi:school",
     "Community Update": "mdi:bullhorn",
+    "Advice": "mdi:information",
     "Flooding": "mdi:flood",
 }
 
@@ -192,6 +229,7 @@ GROUP_ICONS: dict[str, str] = {
     "transport": "mdi:car-emergency",
     "hazmat_health": "mdi:biohazard",
     "outages_closures": "mdi:road-variant",
+    "quake": "mdi:earth",
 }
 
 # ---------------------------------------------------------------------------
@@ -210,9 +248,46 @@ FEEDTYPE_WARNING_MAP: dict[str, str] = {
     "emergency-warning": "emergency_warning",
 }
 
+# Colours used by the Übersicht widget and the Lovelace card
 WARNING_COLOURS: dict[str, str] = {
     "none": "#808080",
-    "advice": "#FFCC00",
-    "watch_and_act": "#FF6600",
-    "emergency_warning": "#CC0000",
+    "advice": "#FFC107",
+    "watch_and_act": "#FF6D00",
+    "emergency_warning": "#D50000",
 }
+
+WARNING_LABELS: dict[str, str] = {
+    "advice": "Advice",
+    "watch_and_act": "Watch and Act",
+    "emergency_warning": "Emergency Warning",
+}
+
+# ---------------------------------------------------------------------------
+# Incident status → how serious it still is
+# ---------------------------------------------------------------------------
+
+STATUS_RESPONDING = "responding"
+STATUS_UNDER_CONTROL = "under_control"
+STATUS_SAFE = "safe"
+
+# ---------------------------------------------------------------------------
+# Responsible agency (sourceOrg / agency code → full name)
+# ---------------------------------------------------------------------------
+
+AGENCIES: list[tuple[str, str]] = [
+    (r"CFA", "CFA (Country Fire Authority)"),
+    (r"DEECA|DELWP|FFMV", "Forest Fire Management Victoria (DEECA)"),
+    (r"SES", "VICSES (State Emergency Service)"),
+    (r"FRV|MFB", "FRV (Fire Rescue Victoria)"),
+    (r"ESTA", "Triple Zero Victoria"),
+    (r"EMV", "Emergency Management Victoria"),
+    (r"BOM", "Bureau of Meteorology"),
+    (r"EPA", "EPA Victoria"),
+    (r"POL", "Victoria Police"),
+]
+
+# ---------------------------------------------------------------------------
+# Events
+# ---------------------------------------------------------------------------
+
+EVENT_WARNING = f"{DOMAIN}_warning"

@@ -1,79 +1,87 @@
 """Sensor platform for the VicEmergency integration.
 
-Creates per zone: total count, per-group counts, highest warning,
-nearest incident, and feed status diagnostic.
+Per zone: total count, per-group counts (7 groups incl. earthquakes), highest
+warning, nearest incident, latest earthquake, feed status and publish time.
+Per zone with AEMO enabled: Victorian coal output (total and per station) and
+Lack of Reserve level.
 """
 
 from __future__ import annotations
 
-import logging
+from datetime import datetime
 from typing import Any
 
-from homeassistant.components.sensor import SensorEntity, SensorStateClass
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorStateClass,
+)
+from homeassistant.const import PERCENTAGE, UnitOfLength
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceEntryType
-from homeassistant.helpers.entity import DeviceInfo, EntityCategory
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.helpers.entity import EntityCategory
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
+from . import VicEmergencyConfigEntry
 from .const import (
-    ATTRIBUTION, DOMAIN, GROUP_FRIENDLY_NAMES, GROUP_ICONS,
-    MANUFACTURER, SUMMARY_GROUPS, WARNING_COLOURS, WARNING_LEVELS,
+    FEED_STALE_MINUTES,
+    GROUP_FRIENDLY_NAMES,
+    GROUP_ICONS,
+    QUAKE_ATTRIBUTION,
+    SUMMARY_GROUPS,
+    WARNING_COLOURS,
+    WARNING_LABELS,
+    WARNING_LEVELS,
 )
 from .coordinator import VicEmergencyCoordinator
+from .entity import AemoEntity, VicEmergencyZoneEntity, incident_summary
+from .feed.aemo import COAL_SITES
+from .feed.radio import cfa_radio_url
 
-_LOGGER = logging.getLogger(__name__)
+LIST_LIMIT = 10
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback,
+    hass: HomeAssistant,
+    entry: VicEmergencyConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up VicEmergency sensors from a config entry."""
-    entry_data = hass.data[DOMAIN]["entries"][entry.entry_id]
-    coordinator: VicEmergencyCoordinator = entry_data["coordinator"]
-    zone_name: str = entry_data["zone_config"].name
+    runtime = entry.runtime_data
+    coordinator = runtime.coordinator
+    zone_name = runtime.zone_config.name
 
     entities: list[SensorEntity] = [
         VicEmergencyTotalCountSensor(coordinator, entry, zone_name),
-        *(VicEmergencyGroupCountSensor(coordinator, entry, zone_name, group) for group in SUMMARY_GROUPS),
+        *(
+            VicEmergencyGroupCountSensor(coordinator, entry, zone_name, group)
+            for group in SUMMARY_GROUPS
+        ),
         VicEmergencyHighestWarningSensor(coordinator, entry, zone_name),
         VicEmergencyNearestSensor(coordinator, entry, zone_name),
+        VicEmergencyLatestQuakeSensor(coordinator, entry, zone_name),
         VicEmergencyFeedStatusSensor(coordinator, entry, zone_name),
+        VicEmergencyFeedPublishedSensor(coordinator, entry, zone_name),
     ]
 
-    async_add_entities(entities, update_before_add=True)
-
-
-class VicEmergencyBaseSensor(CoordinatorEntity[VicEmergencyCoordinator], SensorEntity):
-    """Base class for all VicEmergency sensors."""
-
-    _attr_has_entity_name = True
-    _attr_attribution = ATTRIBUTION
-
-    def __init__(self, coordinator: VicEmergencyCoordinator, entry: ConfigEntry, zone_name: str) -> None:
-        super().__init__(coordinator)
-        self._entry = entry
-        self._zone_name = zone_name
-
-    @property
-    def device_info(self) -> DeviceInfo:
-        return DeviceInfo(
-            identifiers={(DOMAIN, self._entry.entry_id)},
-            name=f"VicEmergency {self._zone_name}",
-            manufacturer=MANUFACTURER,
-            entry_type=DeviceEntryType.SERVICE,
-            configuration_url="https://emergency.vic.gov.au",
+    if runtime.aemo is not None:
+        entities.append(AemoCoalOutputSensor(runtime.aemo, entry, zone_name))
+        entities.extend(
+            AemoStationOutputSensor(runtime.aemo, entry, zone_name, key, name)
+            for key, name, *_ in COAL_SITES
         )
+        entities.append(AemoLorSensor(runtime.aemo, entry, zone_name))
 
-    def _get_incidents(self) -> list:
-        return self.coordinator.get_zone_incidents(self._entry.entry_id)
+    async_add_entities(entities)
+
+
+class VicEmergencyBaseSensor(VicEmergencyZoneEntity, SensorEntity):
+    """Base class for all zone sensors."""
 
 
 class VicEmergencyTotalCountSensor(VicEmergencyBaseSensor):
-    """Total number of active incidents in the zone."""
+    """Total number of active incidents (incl. warnings and earthquakes) in the zone."""
 
-    def __init__(self, coordinator, entry, zone_name):
+    def __init__(self, coordinator: VicEmergencyCoordinator, entry, zone_name: str) -> None:
         super().__init__(coordinator, entry, zone_name)
         self._attr_unique_id = f"{entry.entry_id}_total_incidents"
         self._attr_name = "Total Incidents"
@@ -88,19 +96,33 @@ class VicEmergencyTotalCountSensor(VicEmergencyBaseSensor):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         incidents = self._get_incidents()
-        counts: dict[str, int] = {}
+        attrs: dict[str, Any] = {}
         for group in SUMMARY_GROUPS:
-            counts[group] = sum(1 for i in incidents if i.category_group == group)
+            attrs[group] = sum(1 for i in incidents if i.category_group == group)
         other = sum(1 for i in incidents if i.category_group == "other")
         if other:
-            counts["other"] = other
-        return counts
+            attrs["other"] = other
+        attrs["warnings"] = sum(1 for i in incidents if i.warning_level)
+        attrs["home_inside_warning"] = any(i.home_inside for i in incidents)
+        attrs["stale"] = self.coordinator.is_stale
+
+        # Official emergency broadcaster for this zone (ABC Local Radio)
+        zone = self.coordinator.zones.get(self._entry.entry_id)
+        radio = zone.radio if zone else {}
+        if abc := radio.get("abc"):
+            attrs["emergency_radio"] = abc["name"]
+            attrs["emergency_radio_frequency"] = abc["frequency"]
+            attrs["emergency_radio_url"] = abc["url"]
+            attrs["emergency_radio_stream"] = abc["stream"]
+        if radio.get("local"):
+            attrs["local_emergency_radio"] = radio["local"]
+        return attrs
 
 
 class VicEmergencyGroupCountSensor(VicEmergencyBaseSensor):
     """Count of incidents for a specific category group."""
 
-    def __init__(self, coordinator, entry, zone_name, group):
+    def __init__(self, coordinator, entry, zone_name: str, group: str) -> None:
         super().__init__(coordinator, entry, zone_name)
         self._group = group
         friendly = GROUP_FRIENDLY_NAMES.get(group, group)
@@ -109,91 +131,90 @@ class VicEmergencyGroupCountSensor(VicEmergencyBaseSensor):
         self._attr_icon = GROUP_ICONS.get(group, "mdi:alert")
         self._attr_native_unit_of_measurement = "incidents"
         self._attr_state_class = SensorStateClass.MEASUREMENT
+        if group == "quake":
+            self._attr_attribution = QUAKE_ATTRIBUTION
+
+    def _matching(self):
+        return [i for i in self._get_incidents() if i.category_group == self._group]
 
     @property
     def native_value(self) -> int:
-        return sum(1 for i in self._get_incidents() if i.category_group == self._group)
+        return len(self._matching())
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        matching = [i for i in self._get_incidents() if i.category_group == self._group]
+        matching = self._matching()
         if not matching:
             return {}
-        return {
-            "incidents": [
-                {
-                    "id": i.id, "title": i.display_title,
-                    "category": i.event_type or i.category1,
-                    "event_type": i.event_type,
-                    "status": i.status, "location": i.location,
-                    "feedtype": i.feedtype,
-                    "resources": i.resources,
-                    "distance_km": round(i.distance_km, 1) if i.distance_km else None,
-                }
-                for i in matching[:10]
-            ]
-        }
+        return {"incidents": [incident_summary(i) for i in matching[:LIST_LIMIT]]}
 
 
 class VicEmergencyHighestWarningSensor(VicEmergencyBaseSensor):
-    """Highest Australian Warning System level across all incidents in zone."""
+    """Highest Australian Warning System level across all warnings in the zone."""
 
-    def __init__(self, coordinator, entry, zone_name):
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["none", *WARNING_LEVELS]
+    _attr_translation_key = "highest_warning"
+
+    def __init__(self, coordinator, entry, zone_name: str) -> None:
         super().__init__(coordinator, entry, zone_name)
         self._attr_unique_id = f"{entry.entry_id}_highest_warning"
         self._attr_name = "Highest Warning Level"
 
+    def _warnings(self):
+        return sorted(
+            (i for i in self._get_incidents() if i.warning_level),
+            key=lambda i: (-i.warning_rank, not i.home_inside, i.distance_km or 0),
+        )
+
     @property
     def native_value(self) -> str:
-        max_level = 0
-        max_name = "none"
-        for incident in self._get_incidents():
-            wl = incident.warning_level
-            if wl and WARNING_LEVELS.get(wl, 0) > max_level:
-                max_level = WARNING_LEVELS[wl]
-                max_name = wl
-        return max_name
+        warnings = self._warnings()
+        return warnings[0].warning_level if warnings else "none"
 
     @property
     def icon(self) -> str:
-        level = self.native_value
-        if level == "emergency_warning":
-            return "mdi:alert-octagon"
-        if level == "watch_and_act":
-            return "mdi:alert"
-        if level == "advice":
-            return "mdi:information"
-        return "mdi:check-circle"
+        return {
+            "emergency_warning": "mdi:alert-octagon",
+            "watch_and_act": "mdi:alert",
+            "advice": "mdi:information",
+        }.get(self.native_value, "mdi:check-circle")
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         level = self.native_value
-        warned = [i for i in self._get_incidents() if i.warning_level is not None]
+        warnings = self._warnings()
         return {
             "colour": WARNING_COLOURS.get(level, WARNING_COLOURS["none"]),
-            "warnings_count": len(warned),
+            "label": WARNING_LABELS.get(level, "None"),
+            "warnings_count": len(warnings),
+            "home_inside_warning": any(i.home_inside for i in warnings),
+            "warnings": [
+                {**incident_summary(i), "advice": i.advice, "warning_label": i.warning_label}
+                for i in warnings[:LIST_LIMIT]
+            ],
         }
 
 
 class VicEmergencyNearestSensor(VicEmergencyBaseSensor):
-    """Distance to the nearest incident in the zone."""
+    """Distance to the nearest incident in the zone (0 inside a warning area)."""
 
-    def __init__(self, coordinator, entry, zone_name):
+    _attr_device_class = SensorDeviceClass.DISTANCE
+    _attr_native_unit_of_measurement = UnitOfLength.KILOMETERS
+    _attr_suggested_display_precision = 1
+
+    def __init__(self, coordinator, entry, zone_name: str) -> None:
         super().__init__(coordinator, entry, zone_name)
         self._attr_unique_id = f"{entry.entry_id}_nearest_incident"
         self._attr_name = "Nearest Incident"
         self._attr_icon = "mdi:map-marker-distance"
-        self._attr_native_unit_of_measurement = "km"
 
     @property
     def native_value(self) -> float | None:
         incidents = self._get_incidents()
-        if not incidents:
+        if not incidents or incidents[0].distance_km is None:
             return None
-        nearest = incidents[0]
-        if nearest.distance_km is not None:
-            return round(nearest.distance_km, 1)
-        return None
+        return round(incidents[0].distance_km, 1)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -201,55 +222,243 @@ class VicEmergencyNearestSensor(VicEmergencyBaseSensor):
         if not incidents:
             return {}
         nearest = incidents[0]
-        return {
-            "incident_id": nearest.id,
-            "title": nearest.display_title,
-            "category": nearest.event_type or nearest.category1,
-            "event_type": nearest.event_type,
-            "status": nearest.status,
-            "location": nearest.location,
-            "resources": nearest.resources,
-            "bearing": nearest.bearing,
-            "feedtype": nearest.feedtype,
+        attrs = incident_summary(nearest)
+        attrs["incident_id"] = attrs.pop("id")
+        attrs["home_inside"] = nearest.home_inside
+        if radio := cfa_radio_url(nearest.source_org, nearest.latitude, nearest.longitude):
+            attrs["cfa_radio"] = radio
+        return attrs
+
+
+class VicEmergencyLatestQuakeSensor(VicEmergencyBaseSensor):
+    """Magnitude of the most recent earthquake within the zone radius."""
+
+    _attr_attribution = QUAKE_ATTRIBUTION
+    _attr_icon = "mdi:earth"
+    _attr_suggested_display_precision = 1
+
+    def __init__(self, coordinator, entry, zone_name: str) -> None:
+        super().__init__(coordinator, entry, zone_name)
+        self._attr_unique_id = f"{entry.entry_id}_latest_earthquake"
+        self._attr_name = "Latest Earthquake"
+
+    def _quakes(self):
+        quakes = [i for i in self._get_incidents() if i.is_quake]
+        return sorted(
+            quakes, key=lambda q: q.created.timestamp() if q.created else 0.0, reverse=True
+        )
+
+    @property
+    def native_value(self) -> float | None:
+        quakes = self._quakes()
+        return round(quakes[0].magnitude, 1) if quakes and quakes[0].magnitude else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        quakes = self._quakes()
+        attrs: dict[str, Any] = {
+            "count": len(quakes),
+            "feed_ok": self.coordinator.quake_feed_ok,
         }
+        if quakes:
+            q = quakes[0]
+            attrs.update(
+                time=q.created.isoformat() if q.created else None,
+                location=q.location,
+                distance_km=round(q.distance_km, 1) if q.distance_km is not None else None,
+                bearing=q.bearing,
+                felt_reports=q.felt_reports,
+            )
+            attrs["largest_magnitude"] = round(max(x.magnitude or 0 for x in quakes), 1)
+        return attrs
 
 
 class VicEmergencyFeedStatusSensor(VicEmergencyBaseSensor):
-    """Diagnostic sensor showing feed health (ok / degraded / failed)."""
+    """Diagnostic: feed health (ok / degraded / stale / failed)."""
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["ok", "degraded", "stale", "failed"]
+    _attr_translation_key = "feed_status"
 
-    def __init__(self, coordinator, entry, zone_name):
+    def __init__(self, coordinator, entry, zone_name: str) -> None:
         super().__init__(coordinator, entry, zone_name)
         self._attr_unique_id = f"{entry.entry_id}_feed_status"
         self._attr_name = "Feed Status"
 
     @property
+    def available(self) -> bool:
+        return True  # reports "failed" itself
+
+    @property
     def native_value(self) -> str:
-        client = self.coordinator.feed_client
-        if self.coordinator.last_update_success is False:
-            return "failed"
-        if client.fallback_active:
-            return "degraded"
-        return "ok"
+        return self.coordinator.health
 
     @property
     def icon(self) -> str:
-        state = self.native_value
-        if state == "ok":
-            return "mdi:rss"
-        if state == "degraded":
-            return "mdi:alert-circle-outline"
-        return "mdi:alert-circle"
+        return {
+            "ok": "mdi:rss",
+            "degraded": "mdi:alert-circle-outline",
+            "stale": "mdi:clock-alert-outline",
+        }.get(self.native_value, "mdi:alert-circle")
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        client = self.coordinator.feed_client
+        c = self.coordinator
+        client = c.feed_client
+        age = c.feed_published_age_minutes
         attrs: dict[str, Any] = {
             "active_endpoint": client.active_endpoint,
-            "primary_fail_count": client.primary_fail_count,
+            "backup_feed_in_use": client.fallback_active,
             "fallback_active": client.fallback_active,
+            "primary_fail_count": client.primary_fail_count,
+            "last_published": client.last_published.isoformat() if client.last_published else None,
+            "published_age_minutes": round(age, 1) if age is not None else None,
+            "stale_after_minutes": FEED_STALE_MINUTES,
+            "last_success": c.last_success.isoformat() if c.last_success else None,
+            "last_attempt": c.last_attempt.isoformat() if c.last_attempt else None,
+            "consecutive_failures": c.consecutive_failures,
+            "earthquake_feed_ok": c.quake_feed_ok,
         }
         if client.last_error:
             attrs["last_error"] = client.last_error
+        if c.quake_last_error:
+            attrs["earthquake_feed_error"] = c.quake_last_error
         return attrs
+
+
+class VicEmergencyFeedPublishedSensor(VicEmergencyBaseSensor):
+    """Diagnostic: when VicEmergency last published its feed."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_icon = "mdi:clock-outline"
+
+    def __init__(self, coordinator, entry, zone_name: str) -> None:
+        super().__init__(coordinator, entry, zone_name)
+        self._attr_unique_id = f"{entry.entry_id}_feed_last_published"
+        self._attr_name = "Feed Published"
+
+    @property
+    def native_value(self) -> datetime | None:
+        return self.coordinator.feed_client.last_published
+
+
+# ---------------------------------------------------------------------------
+# AEMO: Victorian coal generators and Lack of Reserve
+# ---------------------------------------------------------------------------
+
+
+class AemoCoalOutputSensor(AemoEntity, SensorEntity):
+    """Yallourn + Loy Yang A + Loy Yang B output as % of full capacity."""
+
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:factory"
+
+    def __init__(self, coordinator, entry, zone_name: str) -> None:
+        super().__init__(coordinator, entry, zone_name, "coal_output")
+        self._attr_name = "Coal Output"
+
+    @property
+    def native_value(self) -> int | None:
+        return self._data.get("pct")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        d = self._data
+        down = [u for u in d.get("units", []) if u.get("down")]
+        return {
+            "total_mw": d.get("total_mw"),
+            "capacity_mw": d.get("capacity_mw"),
+            "units_running": d.get("running"),
+            "unit_count": d.get("unit_count"),
+            "units_down": [
+                {k: u[k] for k in ("duid", "name", "outage", "returns", "note")} for u in down
+            ],
+            "data_time": d.get("time"),
+            "stale": d.get("stale"),
+            "lor_level": d.get("lor_level"),
+            "stations": {
+                key: {"pct": s["pct"], "mw": s["mw"], "running": s["running"], "unit_count": s["unit_count"]}
+                for key, s in (d.get("stations") or {}).items()
+            },
+            "errors": d.get("errors") or None,
+        }
+
+
+class AemoStationOutputSensor(AemoEntity, SensorEntity):
+    """One power station's output as % of its full capacity."""
+
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:factory"
+
+    def __init__(self, coordinator, entry, zone_name: str, key: str, name: str) -> None:
+        super().__init__(coordinator, entry, zone_name, f"{key}_output")
+        self._key = key
+        self._attr_name = f"{name} Output"
+
+    @property
+    def _station(self) -> dict[str, Any]:
+        return (self._data.get("stations") or {}).get(self._key) or {}
+
+    @property
+    def native_value(self) -> int | None:
+        return self._station.get("pct")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        s = self._station
+        return {
+            "mw": s.get("mw"),
+            "capacity_mw": s.get("capacity_mw"),
+            "units_running": s.get("running"),
+            "unit_count": s.get("unit_count"),
+            "units": [
+                {k: u.get(k) for k in ("duid", "name", "mw", "pct", "down", "outage", "returns", "note")}
+                for u in s.get("units", [])
+            ],
+            "latitude": s.get("latitude"),
+            "longitude": s.get("longitude"),
+            "data_time": self._data.get("time"),
+            "stale": self._data.get("stale"),
+        }
+
+
+class AemoLorSensor(AemoEntity, SensorEntity):
+    """AEMO's declared actual Lack of Reserve level for Victoria."""
+
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["none", "lor1", "lor2", "lor3"]
+    _attr_translation_key = "lack_of_reserve"
+
+    def __init__(self, coordinator, entry, zone_name: str) -> None:
+        super().__init__(coordinator, entry, zone_name, "lor_level")
+        self._attr_name = "Lack of Reserve"
+
+    @property
+    def available(self) -> bool:
+        return self._data.get("lor_level") is not None
+
+    @property
+    def native_value(self) -> str | None:
+        level = self._data.get("lor_level")
+        if level is None:
+            return None
+        return "none" if level == 0 else f"lor{level}"
+
+    @property
+    def icon(self) -> str:
+        level = self._data.get("lor_level") or 0
+        return "mdi:transmission-tower-off" if level >= 2 else "mdi:transmission-tower"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        d = self._data
+        return {
+            "level": d.get("lor_level"),
+            "label": d.get("lor_label"),
+            "colour": d.get("lor_colour"),
+            "forecast": d.get("lor_forecast") or [],
+        }

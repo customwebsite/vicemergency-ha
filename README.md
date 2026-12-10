@@ -1,9 +1,9 @@
 # VicEmergency Incidents for Home Assistant
 
-[![HACS Validation](https://github.com/customwebsite/vicemergency-ha/actions/workflows/hacs-validate.yml/badge.svg)](https://github.com/customwebsite/vicemergency-ha/actions/workflows/hacs-validate.yml)
+[![Marketplace Validation](https://github.com/customwebsite/vicemergency-ha/actions/workflows/marketplace-validate.yml/badge.svg)](https://github.com/customwebsite/vicemergency-ha/actions/workflows/marketplace-validate.yml)
 [![Hassfest](https://github.com/customwebsite/vicemergency-ha/actions/workflows/hassfest.yml/badge.svg)](https://github.com/customwebsite/vicemergency-ha/actions/workflows/hassfest.yml)
 
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=customwebsite&repository=vicemergency-ha&category=integration)
+[![Open your Home Assistant instance and show this repository in the Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=customwebsite&repository=vicemergency-ha&category=integration)
 
 Monitor Victorian emergency incidents and warnings in Home Assistant using the official [VicEmergency](https://emergency.vic.gov.au) GeoJSON data feed.
 
@@ -13,31 +13,38 @@ Track fires, floods, storms, transport incidents, hazmat events, and service out
 
 ## Features
 
+Since v1.5.0 the integration matches the [VicEmergency Übersicht widget](https://github.com/customwebsite/ubersicht-vicemergency-widget) v1.9.1 (same feeds, parsing and decision rules), exposed as Home Assistant entities and events.
+
 - **Map-based zone setup** — interactive map with draggable pin and radius overlay (no manual coordinates)
-- **Live incident tracking** — incidents appear on the HA map as geo-location entities
-- **6 category groups** — Fire, Flood, Storm & Weather, Transport, Hazmat & Health, Outages & Closures
-- **Binary alert sensors** — ON/OFF per category group for simple automations
-- **Summary sensors** — total count, per-group counts, nearest incident distance, highest warning level
-- **Custom events** — `vicemergency_incident_new`, `_updated`, `_removed` for advanced automations
-- **Three-tier feed fallback** — GeoJSON → JSON → XML with automatic recovery
-- **Feed health monitoring** — diagnostic sensor shows ok/degraded/failed status
+- **Australian Warning System** — Advice, Watch & Act and Emergency Warning, with the recommended action (e.g. *Stay Informed*, *Leave Now*), the start of the advice text and a link to the full warning
+- **Warning areas** — warning polygons are checked against your zone location: *Inside Warning Area* turns on when home is inside one; distance to a warning is measured to the nearest edge of its area
+- **Warning events** — `vicemergency_warning` fires once per new or escalated warning at or above your alert level (default Watch & Act), and always when home is inside a warning area — no notification is sent by the integration itself; see [Automations](#automations)
+- **Issue times, status and agency** — when each warning was issued / incident updated, status class (responding / under control / safe) and the responsible agency (CFA, FFMVic, VICSES, …)
+- **7 category groups** — Fire, Flood, Storm & Weather, Transport, Hazmat & Health, Outages & Closures, Quake — with counts and ON/OFF sensors
+- **Earthquakes** — recent quakes from Geoscience Australia within your radius (magnitude, time, felt reports) as geo-location entities, in the Quake group and a *Latest Earthquake* sensor
+- **Nearest incident** — distance and 16-point compass bearing
+- **Victorian coal generators & reserve (AEMO)** — Yallourn, Loy Yang A and Loy Yang B output as % of capacity, unit outages with expected return dates, and AEMO's Lack of Reserve (LOR) level and forecast notices for Victoria, on their own polling interval
+- **Emergency radio** — the ABC emergency broadcaster (and any local community emergency broadcaster) for your zone, and the CFA district dispatch channel (Broadcastify) on CFA incidents, as attributes
+- **Three-tier feed fallback** — GeoJSON → JSON → XML; the primary feed is tried first on every poll, so it is used again as soon as it recovers
+- **Feed health & resilience** — when a poll fails the last good data is kept and shown as *stale* instead of every entity going unavailable; the feed status shows when VicEmergency last published, whether a backup feed is in use and whether the earthquake feed is down
+- **Lovelace card** — warning colours, inside-warning banner, category chips with counts (click to filter), warning advice and issue times, earthquake rows, coal/LOR tile, local emergency radio link
 - **Multi-zone support** — monitor multiple locations with independent settings
-- **Australian Warning System** — tracks Advice, Watch & Act, and Emergency Warning levels
 - **Zero dependencies** — uses only HA built-in libraries, works on all installation types
 
 ---
 
 ## Installation
 
-### HACS (Recommended)
+### Home Assistant Marketplace (Recommended)
 
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=customwebsite&repository=vicemergency-ha&category=integration)
+Requires Home Assistant 2026.11 or later.
 
-1. Click the badge above, or go to **HACS → Integrations → ⋮ → Custom Repositories**
-2. Add `https://github.com/customwebsite/vicemergency-ha` as an **Integration**
-3. Search for "VicEmergency" in HACS and download it
-4. Restart Home Assistant
-5. Go to **Settings → Devices & Services → Add Integration → VicEmergency**
+[![Open your Home Assistant instance and show this repository in the Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=customwebsite&repository=vicemergency-ha&category=integration)
+
+1. Click the badge above, or go to **Settings → Marketplace**, select **Add from link** in the upper-right corner, enter `https://github.com/customwebsite/vicemergency-ha` and select **Add**. If asked, choose **Integration** as the type
+2. Open **VicEmergency Incidents** in the Marketplace and install it
+3. Restart Home Assistant
+4. Go to **Settings → Devices & Services → Add Integration → VicEmergency**
 
 ### Manual
 
@@ -65,49 +72,66 @@ After setup, you can adjust these settings via **Settings → Devices & Services
 
 | Option | Default | Description |
 |---|---|---|
-| Update interval | 300s (5 min) | How often to poll the feed (minimum 120s) |
+| Watch zone radius | from setup | Incidents, warning areas and earthquakes within this distance |
+| Update interval | 300 s | How often to poll VicEmergency and Geoscience Australia (minimum 120 s) |
 | Exclude categories | None | Category groups to ignore |
 | Include statewide | Yes | Whether to include incidents flagged as statewide |
+| Lowest warning level that alerts | Watch and Act | For the *Warning Alert* binary sensor and the `vicemergency_warning` event. A warning covering your location always alerts |
+| Include earthquakes | Yes | Geoscience Australia 7-day feed |
+| Smallest earthquake magnitude | 2.0 | |
+| Earthquakes from the last (hours) | 72 | The feed covers 7 days |
+| Victorian coal generators and reserve (AEMO) | Yes | Adds a *Grid* device. With several zones, enable it on one only |
+| AEMO update interval | 300 s | NEMWeb dispatch data is published every 5 minutes; use a longer interval on a slow or busy network |
 
 ---
 
 ## Entities
 
-Each zone creates the following entities, grouped under a single device:
+Each zone creates the following entities, grouped under a device *VicEmergency &lt;zone&gt;* (entity ids below are for a zone named "Home").
 
 ### Sensors
 
 | Entity | Description |
 |---|---|
-| `sensor.vicemergency_*_total_incidents` | Total active incidents in zone |
-| `sensor.vicemergency_*_fire_incidents` | Count of fire incidents |
-| `sensor.vicemergency_*_flood_incidents` | Count of flood incidents |
-| `sensor.vicemergency_*_storm_weather_incidents` | Count of storm/weather incidents |
-| `sensor.vicemergency_*_transport_incidents` | Count of transport incidents |
-| `sensor.vicemergency_*_hazmat_health_incidents` | Count of hazmat/health incidents |
-| `sensor.vicemergency_*_outages_closures_incidents` | Count of outage/closure incidents |
-| `sensor.vicemergency_*_highest_warning` | Highest warning level (none/advice/watch_and_act/emergency_warning) |
-| `sensor.vicemergency_*_nearest_incident` | Distance to nearest incident (km) |
-| `sensor.vicemergency_*_feed_status` | Feed health: ok, degraded, or failed (diagnostic) |
+| `sensor.vicemergency_home_total_incidents` | Incidents, warnings and earthquakes in the zone. Attributes: count per group, `warnings`, `home_inside_warning`, `stale`, `emergency_radio` (+ frequency, url, stream), `local_emergency_radio` |
+| `sensor.vicemergency_home_<group>_incidents` | Count per group: `fire`, `flood`, `storm_weather`, `transport`, `hazmat_health`, `outages_closures`, `quake`. Attribute `incidents` (up to 10, nearest first) with category, status, status class, warning level, action, issue time, agency, link, distance, bearing, magnitude, felt reports |
+| `sensor.vicemergency_home_highest_warning_level` | `none` / `advice` / `watch_and_act` / `emergency_warning`. Attributes: `label`, `colour`, `warnings` (with advice text and link), `home_inside_warning` |
+| `sensor.vicemergency_home_nearest_incident` | Distance (km, 0 inside a warning area) with bearing and details; `cfa_radio` for CFA incidents |
+| `sensor.vicemergency_home_latest_earthquake` | Magnitude of the most recent quake in range; time, location, distance, bearing, felt reports |
+| `sensor.vicemergency_home_feed_status` | Diagnostic: `ok`, `degraded` (backup feed), `stale` (last poll failed or feed older than 30 min — last good data kept), `failed` (no data yet). Attributes: active endpoint, last published, last success, consecutive failures, earthquake feed state |
+| `sensor.vicemergency_home_feed_published` | Diagnostic: when VicEmergency last published its feed |
 
 ### Binary Sensors
 
 | Entity | ON when |
 |---|---|
-| `binary_sensor.vicemergency_*_fire_active` | Any fire incident in zone |
-| `binary_sensor.vicemergency_*_flood_active` | Any flood incident in zone |
-| `binary_sensor.vicemergency_*_storm_weather_active` | Any storm/weather incident in zone |
-| `binary_sensor.vicemergency_*_transport_active` | Any transport incident in zone |
-| `binary_sensor.vicemergency_*_hazmat_health_active` | Any hazmat/health incident in zone |
-| `binary_sensor.vicemergency_*_outages_closures_active` | Any outage/closure incident in zone |
+| `binary_sensor.vicemergency_home_<group>_active` | Any incident of that group in the zone (7 groups, incl. `quake`) |
+| `binary_sensor.vicemergency_home_inside_warning_area` | Your zone location is inside a warning area |
+| `binary_sensor.vicemergency_home_warning_alert` | A warning at or above the alert level is within the radius, or home is inside any warning area |
+| `binary_sensor.vicemergency_home_feed_stale` | Diagnostic: the data shown is not current |
+
+### Victorian grid (AEMO) — device *VicEmergency &lt;zone&gt; Grid*
+
+| Entity | Description |
+|---|---|
+| `sensor.vicemergency_home_grid_coal_output` | Yallourn + Loy Yang A + Loy Yang B output, % of 4,890 MW. Attributes: total MW, units running, units down with planned/unplanned outage and expected return date, data time, `stale` (data older than 20 min) |
+| `sensor.vicemergency_home_grid_yallourn_output` / `_loy_yang_a_output` / `_loy_yang_b_output` | Per-station %, with each unit's MW, %, outage and return date |
+| `sensor.vicemergency_home_grid_lack_of_reserve` | `none` / `lor1` / `lor2` / `lor3` — AEMO's declared *actual* LOR for Victoria (counts for 12 h). Attribute `forecast`: upcoming forecast LOR notices |
+| `binary_sensor.vicemergency_home_grid_reserve_warning` | Actual LOR2 or LOR3 declared for Victoria |
+| `binary_sensor.vicemergency_home_grid_coal_unit_outage` | At least one coal unit is down (under 10 MW) |
+
+A unit that is down with no outage declared shows as "Just dropped out – reason not yet published". AEMO's MTPASA availability file starts a few days ahead, so a unit that has just tripped often shows that way.
 
 ### Geo-Location Entities
 
-Each active incident within the zone radius creates a `geo_location` entity that:
-- Appears on the Home Assistant map
-- Shows distance from zone centre
-- Includes full incident details as attributes
-- Is automatically removed when the incident ends
+Each active incident, warning and earthquake within the zone creates a `geo_location` entity (source `vicemergency`) that appears on the map, shows the distance from the zone centre and carries the details above as attributes. Warnings also carry their area outline as `polygons` (not recorded in history). Entities are removed when the incident ends.
+
+### Events
+
+| Event | Fired |
+|---|---|
+| `vicemergency_warning` | Once per new or escalated warning at or above the alert level, or whose area covers your location. Data: `zone`, `entry_id`, `incident_id`, `warning_level`, `warning_label`, `previous_level`, `escalated`, `home_inside`, `title`, `message`, `category`, `location`, `distance_km`, `bearing`, `action`, `advice`, `link`, `issued`, `agency`. What has been alerted is remembered across restarts |
+| `vicemergency_incident_new` / `_updated` / `_removed` | Incident lifecycle (all incident fields) |
 
 ---
 
@@ -153,67 +177,101 @@ compact: true
 
 ## Automations
 
-### Alert when a new fire starts nearby
+### Phone notification for new or escalated warnings (as the widget's desktop alert)
+
+```yaml
+automation:
+  - alias: "VicEmergency - Warning"
+    triggers:
+      - trigger: event
+        event_type: vicemergency_warning
+    actions:
+      - action: notify.mobile_app_my_phone
+        data:
+          title: "{{ trigger.event.data.title }}"
+          message: "{{ trigger.event.data.message }}"
+          data:
+            url: "{{ trigger.event.data.link }}"
+            push:
+              sound:
+                name: default
+                critical: "{{ 1 if trigger.event.data.home_inside or trigger.event.data.warning_level == 'emergency_warning' else 0 }}"
+                volume: 1.0
+```
+
+### Your location is inside a warning area
+
+```yaml
+automation:
+  - alias: "VicEmergency - Home inside warning area"
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.vicemergency_home_inside_warning_area
+        to: "on"
+    actions:
+      - action: notify.mobile_app_my_phone
+        data:
+          title: "VicEmergency — your location is inside a warning area"
+          message: >
+            {% set w = state_attr('binary_sensor.vicemergency_home_inside_warning_area', 'warnings')[0] %}
+            {{ w.warning_label }} — {{ w.category }}: {{ w.action }}
+```
+
+### New fire nearby
 
 ```yaml
 automation:
   - alias: "VicEmergency - New fire alert"
-    trigger:
-      - platform: event
+    triggers:
+      - trigger: event
         event_type: vicemergency_incident_new
         event_data:
           category_group: fire
-    condition:
+    conditions:
       - condition: template
         value_template: "{{ trigger.event.data.distance_km < 20 }}"
-    action:
-      - service: notify.mobile_app
+    actions:
+      - action: notify.mobile_app_my_phone
         data:
-          title: "🔥 New fire near {{ trigger.event.data.zone }}"
+          title: "New fire near {{ trigger.event.data.zone }}"
           message: >
-            {{ trigger.event.data.source_title }}
-            {{ trigger.event.data.distance_km }}km {{ trigger.event.data.bearing }}
+            {{ trigger.event.data.display_title }}
+            {{ trigger.event.data.distance_km }} km {{ trigger.event.data.bearing }}
             Status: {{ trigger.event.data.status }}
 ```
 
-### Alert when warning level escalates
+### Feed stale for an hour
 
 ```yaml
 automation:
-  - alias: "VicEmergency - Emergency warning"
-    trigger:
-      - platform: state
-        entity_id: sensor.vicemergency_home_highest_warning
-        to: "emergency_warning"
-    action:
-      - service: notify.mobile_app
+  - alias: "VicEmergency - Feed stale"
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.vicemergency_home_feed_stale
+        to: "on"
+        for:
+          hours: 1
+    actions:
+      - action: notify.mobile_app_my_phone
         data:
-          title: "🚨 Emergency Warning"
-          message: "An Emergency Warning has been issued in your area. Check emergency.vic.gov.au immediately."
-          data:
-            push:
-              sound:
-                name: default
-                critical: 1
-                volume: 1.0
+          title: "VicEmergency data is not current"
+          message: "Showing data from {{ state_attr('binary_sensor.vicemergency_home_feed_stale', 'last_success') }}. Check emergency.vic.gov.au."
 ```
 
-### Alert when feed is degraded
+### Lack of Reserve declared
 
 ```yaml
 automation:
-  - alias: "VicEmergency - Feed degraded"
-    trigger:
-      - platform: state
-        entity_id: sensor.vicemergency_home_feed_status
-        to: "degraded"
-        for:
-          hours: 2
-    action:
-      - service: notify.mobile_app
+  - alias: "VicEmergency - LOR2/LOR3"
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.vicemergency_home_grid_reserve_warning
+        to: "on"
+    actions:
+      - action: notify.mobile_app_my_phone
         data:
-          title: "⚠️ VicEmergency feed degraded"
-          message: "The primary data feed has been unavailable for 2 hours. Running on fallback."
+          title: "AEMO reserve warning for Victoria"
+          message: "{{ state_attr('sensor.vicemergency_home_grid_lack_of_reserve', 'label') }}"
 ```
 
 ---
@@ -225,7 +283,7 @@ automation:
 During an emergency, always:
 
 - Visit **[emergency.vic.gov.au](https://emergency.vic.gov.au)** for official warnings and updates
-- Tune in to **ABC Melbourne 774 AM** for emergency broadcasts ([listen live online](https://www.abc.net.au/listen/live/melbourne))
+- Tune in to your local **ABC Radio** emergency broadcaster — ABC Melbourne 774 AM in Melbourne ([listen live](https://www.abc.net.au/listen/live/melbourne)); the `emergency_radio` attribute and the card footer show the station for your zone
 - Call **000** for life-threatening emergencies
 - Follow instructions from emergency services personnel
 - Monitor the **VicEmergency app** on your mobile device
@@ -244,20 +302,27 @@ The feed aggregates incidents from 9 source agencies including CFA, VICSES, BOM,
 
 If the primary GeoJSON endpoint fails:
 
-1. **Primary:** `emergency.vic.gov.au/public/osom-geojson.json` (full geometry)
-2. **Fallback JSON:** `data.emergency.vic.gov.au/Show?pageId=getIncidentJSON` (flat lat/lon)
-3. **Fallback XML:** `data.emergency.vic.gov.au/Show?pageId=getIncidentXML` (flat lat/lon)
+1. **Primary:** `emergency.vic.gov.au/public/osom-geojson.json` (full geometry, CAP warnings, publish time)
+2. **Fallback JSON:** `data.emergency.vic.gov.au/Show?pageId=getIncidentJSON` (flat lat/lon, incidents only)
+3. **Fallback XML:** `data.emergency.vic.gov.au/Show?pageId=getIncidentXML` (flat lat/lon, incidents only)
 
-After 3 consecutive primary failures, the integration enters sustained fallback mode and periodically retries every 10 cycles to auto-recover.
+The primary is tried first on every poll. Fallback feeds have no warning areas, CAP event types or publish time. If all three fail the last good data is kept and reported as stale.
 
-### References
+### Earthquakes
 
-- [EMV Emergency Data & Licence Terms](https://www.emv.vic.gov.au/responsibilities/victorias-warning-system/emergency-data) — data usage conditions and Creative Commons Attribution 3.0 Australia licence
-- [VicEmergency Data Feed FAQ](https://support.emergency.vic.gov.au/hc/en-gb/articles/235717508-How-do-I-access-the-VicEmergency-data-feed) — official feed access information
-- [CFA RSS Feeds](https://www.cfa.vic.gov.au/rss-feeds) — CFA incident and fire danger data feeds
-- [VicEmergency Incidents on ArcGIS](https://www.arcgis.com/home/item.html?id=fe1acc1681024335b7abeb77c0a700a1) — GeoJSON service overview
-- [aio-geojson-vicemergency-incidents](https://pypi.org/project/aio-geojson-vicemergency-incidents/) — community Python library for VicEmergency GeoJSON feeds
-- [Victorian Government API Developer Portal](https://www.vic.gov.au/api-developer-portal) — government APIs and developer resources
+Geoscience Australia [Earthquakes@GA](https://earthquakes.ga.gov.au) 7-day feed:
+`earthquakes.ga.gov.au/geoserver/earthquakes/wfs?service=WFS&request=getfeature&typeNames=earthquakes:earthquakes_seven_days&outputFormat=application/json`.
+If it is unavailable the integration carries on with VicEmergency data (and the last earthquake data).
+
+### Victorian Coal Generators & Reserve
+
+From AEMO's public [NEMWeb](https://nemweb.com.au/Reports/Current/) reports, saved in `.storage/vicemergency.aemo`:
+
+- **Unit output** — `Dispatch_SCADA` (every 5 minutes). Full capacity is each station's published capacity split evenly between its units (Yallourn 1,480 MW, Loy Yang A 2,210 MW, Loy Yang B 1,200 MW). A unit under 10 MW counts as down
+- **Outage status** — `MTPASA_DUIDAvailability` (a ~3 MB zip, downloaded only when a new one is published): owners' declared planned / unplanned outages and the first day the unit is available again
+- **Reserve warnings** — AEMO `Market_Notice` reserve notices for Victoria. Only declared actual LOR notices set the level; declared forecasts are listed with their times
+
+A download that is cut off or damaged never replaces the data already held; the file is tried again on the next poll.
 
 ---
 
@@ -267,10 +332,13 @@ After 3 consecutive primary failures, the integration enters sustained fallback 
 |---|---|
 | 🔥 Fire | Bushfire, Planned Burn, Burn Area, Burn Advice |
 | 🌊 Flood | Flood, Riverine Flood, Flash Flood, Coastal Flood, Dam Failure |
-| ⛈️ Storm & Weather | Storm, Severe Storm, Severe Thunderstorm, Severe Weather, Damaging Winds, Earthquake, Tsunami, Landslide |
+| ⛈️ Storm & Weather | Storm, Severe Storm, Severe Thunderstorm, Severe Weather, Damaging Winds, Tsunami, Landslide |
 | 🚗 Transport | Vehicle/Aircraft/Rail/Marine Accident, Rescue |
 | ☣️ Hazmat & Health | Hazardous Material, Medical, Shark Sighting, Water Pollution |
 | 🚧 Outages & Closures | Power/Gas/Water Outage, Road Closed, School/Beach/Park Closure |
+| 🌏 Quake | Earthquakes from Geoscience Australia (and VicEmergency "Earthquake" incidents) |
+
+Warnings and notices whose category is generic ("Advice", "Community Update") are grouped by their CAP event type, then by their second category (the hazard).
 
 ---
 
@@ -278,4 +346,4 @@ After 3 consecutive primary failures, the integration enters sustained fallback 
 
 MIT License — see [LICENSE](LICENSE) for details.
 
-Data sourced from the State of Victoria under [Creative Commons Attribution 3.0 Australia](https://creativecommons.org/licenses/by/3.0/au/).
+Data sourced from the State of Victoria under [Creative Commons Attribution 3.0 Australia](https://creativecommons.org/licenses/by/3.0/au/). Earthquake data © Commonwealth of Australia (Geoscience Australia), [Creative Commons Attribution 4.0](https://creativecommons.org/licenses/by/4.0/). Generator and reserve data from AEMO NEMWeb.
