@@ -14,11 +14,13 @@
  *   show_map_link: true          # optional — VicEmergency + emergency radio links
  *   show_coal: true              # optional — Victorian coal / LOR tile (needs AEMO enabled)
  *   coal_entity: sensor.vicemergency_home_grid_coal_output  # optional override
+ *   coal_only: false             # optional — show only the coal / LOR report, always open
+ *                                #   (e.g. on an energy prices dashboard; same code as the tile)
  *
- * @version 1.5.0
+ * @version 1.5.6
  */
 
-const CARD_VERSION = "1.5.0";
+const CARD_VERSION = "1.5.6";
 
 console.info(
   `%c VICEMERGENCY %c v${CARD_VERSION} `,
@@ -123,19 +125,26 @@ class VicEmergencyCard extends HTMLElement {
       max_incidents: 10,
       compact: false,
       show_coal: true,
+      coal_only: false,
       ...config,
     };
+    if (this._config.coal_only) {
+      this._config.show_coal = true;
+      if (!config.title) this._config.title = "Victorian coal generators";
+    }
     this._renderKey = null;
     if (this._hass) this._render();
   }
 
   getCardSize() {
+    if (this._config?.coal_only) return 6;
     return this._config?.compact ? 3 : 5;
   }
 
   // ─── Rendering ───────────────────────────────────────────────
 
   _relatedEntityIds(prefix) {
+    if (this._config.coal_only) return [this._config.entity, ...this._coalEntityIds(prefix)];
     const ids = [this._config.entity];
     for (const key of Object.keys(GROUP_META)) {
       ids.push(`sensor.${prefix}_${key}_incidents`);
@@ -183,6 +192,21 @@ class VicEmergencyCard extends HTMLElement {
     if (this._groupFilter && !(data.groups[this._groupFilter]?.count > 0)) this._groupFilter = null;
 
     // Build card HTML — override "none" with "active" when incidents exist
+    // Coal-only mode: just the coal / Lack of Reserve report, always open
+    if (this._config.coal_only) {
+      this.innerHTML = `
+        <ha-card>
+          <style>${this._styles()}</style>
+          <div class="ve-card">
+            ${this._config.title ? `<div class="ve-coal-title">${this._esc(this._config.title)}</div>` : ""}
+            ${data.coal ? this._renderCoalPanel(data.coal)
+              : `<div class="ve-empty"><ha-icon icon="mdi:transmission-tower-off"></ha-icon><span>No coal data — turn on AEMO grid data in the VicEmergency integration options</span></div>`}
+          </div>
+        </ha-card>
+      `;
+      return;
+    }
+
     const badgeLevel = (data.warningLevel === "none" && data.total > 0) ? "active" : data.warningLevel;
     const warning = WARNING_META[badgeLevel] || WARNING_META.none;
 
@@ -885,6 +909,8 @@ class VicEmergencyCard extends HTMLElement {
         border: 1px solid var(--divider-color, #e0e0e0); font-size: 0.82em;
       }
       .ve-coal-lor { margin-bottom: 4px; }
+      .ve-coal-title { font-size: 1.1em; font-weight: 500; margin-bottom: 10px; }
+      .ve-coal-title + .ve-coal-panel, .ve-card > .ve-coal-panel:first-child { margin: 0; }
       .ve-coal-forecast { color: #FF9800; font-size: 0.92em; }
       .ve-coal-summary { color: var(--secondary-text-color); margin: 4px 0 8px; }
       .ve-coal-unit {

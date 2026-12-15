@@ -173,6 +173,17 @@ entity: sensor.vicemergency_home_total_incidents
 compact: true
 ```
 
+### Coal generators only (e.g. on an energy prices dashboard)
+
+Shows just the Victorian coal generator and Lack of Reserve report, always open — the same report the coal tile opens on the full card, drawn by the same code, so both stay in step. Needs AEMO grid data turned on in the integration options.
+
+```yaml
+type: custom:vicemergency-card
+entity: sensor.vicemergency_home_total_incidents
+coal_only: true
+title: Victorian coal generators   # optional
+```
+
 ---
 
 ## Automations
