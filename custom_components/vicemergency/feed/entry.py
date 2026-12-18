@@ -74,6 +74,9 @@ class VicEmergencyIncident:
     magnitude: float | None = None
     felt_reports: int | None = None
 
+    # --- Group set by the source (road disruptions → transport) ---
+    group: str | None = None
+
     # --- Computed fields (set per zone, on a per-zone copy) ---
     distance_km: float | None = field(default=None, repr=False)
     bearing: str | None = field(default=None, repr=False)
@@ -91,6 +94,8 @@ class VicEmergencyIncident:
         notices use a generic category1 ("Advice", "Community Update"), so fall
         back to the CAP event type, then to category2 (the hazard).
         """
+        if self.group:
+            return self.group
         for key in (self.category1, self.event_type, self.category2):
             if key and (group := CATEGORY_GROUPS.get(key)):
                 return group

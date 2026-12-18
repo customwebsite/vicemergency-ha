@@ -14,7 +14,7 @@ from homeassistant.core import HomeAssistant
 
 from . import VicEmergencyConfigEntry
 
-TO_REDACT = {"latitude", "longitude", "location"}
+TO_REDACT = {"latitude", "longitude", "location", "roads_key", "epa_key"}
 
 
 async def async_get_config_entry_diagnostics(

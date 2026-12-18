@@ -2,7 +2,8 @@
 
 Config flow (immutable): name, location (map picker with radius).
 Options flow (mutable): radius, scan_interval, exclude_categories,
-include_statewide, earthquakes, warning alert level, AEMO grid data.
+include_statewide, earthquakes, warning alert level, AEMO grid data,
+and the optional road disruption and air quality keys.
 """
 
 from __future__ import annotations
@@ -24,11 +25,16 @@ from homeassistant.helpers.selector import (
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
 )
 
 from .const import (
     CONF_AEMO_ENABLED,
     CONF_AEMO_SCAN_INTERVAL,
+    CONF_EPA_KEY,
+    CONF_ROADS_KEY,
     CONF_ALERT_LEVEL,
     CONF_QUAKE_MAX_AGE_H,
     CONF_QUAKE_MIN_MAG,
@@ -165,6 +171,8 @@ class VicEmergencyOptionsFlow(config_entries.OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
         if user_input is not None:
+            for key in (CONF_ROADS_KEY, CONF_EPA_KEY):
+                user_input[key] = str(user_input.get(key) or "").strip()
             return self.async_create_entry(title="", data=user_input)
 
         opts = self.config_entry.options
@@ -252,6 +260,12 @@ class VicEmergencyOptionsFlow(config_entries.OptionsFlow):
                             unit_of_measurement="seconds", mode=NumberSelectorMode.BOX,
                         )
                     ),
+                    vol.Optional(
+                        CONF_ROADS_KEY, default=opts.get(CONF_ROADS_KEY, "")
+                    ): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD)),
+                    vol.Optional(
+                        CONF_EPA_KEY, default=opts.get(CONF_EPA_KEY, "")
+                    ): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD)),
                 }
             ),
         )

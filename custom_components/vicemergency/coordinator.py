@@ -12,7 +12,7 @@ unavailable on one missed poll.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -23,6 +23,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    AIR_MIN_INTERVAL,
     DEFAULT_ALERT_LEVEL,
     DEFAULT_EXCLUDED_FEEDTYPES,
     DEFAULT_QUAKE_MAX_AGE_H,
@@ -30,10 +31,13 @@ from .const import (
     DOMAIN,
     EVENT_WARNING,
     FEED_STALE_MINUTES,
+    OPTIONAL_KEEP_MINUTES,
+    ROADS_MIN_INTERVAL,
 )
 from .feed.alerts import WarningAlertTracker
 from .feed.client import FeedFetchError, VicEmergencyFeedClient
-from .feed.entry import VicEmergencyIncident
+from .feed.entry import VicEmergencyIncident, haversine
+from .feed.extras import OptionalFeedError, fetch_air, fetch_roads, nearest_air
 from .feed.manager import FeedDiff, FeedManager
 from .feed.quakes import quake_age_hours
 from .feed.radio import pick_radio
@@ -61,6 +65,8 @@ class ZoneConfig:
     quake_max_age_hours: float = DEFAULT_QUAKE_MAX_AGE_H
     alert_level: str = DEFAULT_ALERT_LEVEL
     radio: dict[str, Any] = field(default_factory=dict)
+    roads_key: str = ""
+    epa_key: str = ""
 
 
 class VicEmergencyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -93,6 +99,14 @@ class VicEmergencyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.quake_last_success: datetime | None = None
         self.quake_last_error: str | None = None
         self.warning_events_fired: int = 0
+
+        # Optional feeds (user's own key): last good data, when, and last error
+        self._road_incidents: list[VicEmergencyIncident] = []
+        self._air_records: list[dict] = []
+        self.optional: dict[str, dict[str, Any]] = {
+            "roads": {"attempt": None, "success": None, "error": None},
+            "air": {"attempt": None, "success": None, "error": None},
+        }
 
     # ------------------------------------------------------------------
     # Accessors
@@ -152,6 +166,17 @@ class VicEmergencyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if entry_id not in self._zones or self.data is None:
             return []
         return self.data.get(entry_id, {}).get("incidents", [])
+
+    def optional_ok(self, feed: str) -> bool:
+        """True while the last good answer of an optional feed is recent enough to show."""
+        ok = self.optional[feed]["success"]
+        return ok is not None and dt_util.utcnow() - ok <= timedelta(minutes=OPTIONAL_KEEP_MINUTES)
+
+    def get_zone_air(self, entry_id: str) -> dict | None:
+        zone = self._zones.get(entry_id)
+        if zone is None or not zone.epa_key or not self.optional_ok("air"):
+            return None
+        return nearest_air(self._air_records, zone.latitude, zone.longitude)
 
     def get_zone_diff(self, entry_id: str) -> FeedDiff | None:
         if self.data is None:
@@ -223,6 +248,7 @@ class VicEmergencyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         if any(z.show_earthquakes for z in self._zones.values()):
             await self._async_update_quakes(now)
+        await self._async_update_optional(now)
 
         result: dict[str, Any] = {}
         for entry_id, zone in self._zones.items():
@@ -249,6 +275,43 @@ class VicEmergencyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.quake_last_error = None
         self.quake_last_success = now
 
+    async def _async_update_optional(self, now: datetime) -> None:
+        """Road disruptions and air quality, only when a zone has a key."""
+        session = async_get_clientsession(self.hass)
+        for feed, interval, fetch, attr in (
+            ("roads", ROADS_MIN_INTERVAL, fetch_roads, "roads_key"),
+            ("air", AIR_MIN_INTERVAL, fetch_air, "epa_key"),
+        ):
+            key = next((getattr(z, attr) for z in self._zones.values() if getattr(z, attr)), "")
+            state = self.optional[feed]
+            if not key:
+                state.update(attempt=None, success=None, error=None)
+                continue
+            if (
+                state.get("key") == key
+                and state["attempt"]
+                and now - state["attempt"] < timedelta(seconds=interval)
+            ):
+                continue
+            state["attempt"] = now
+            state["key"] = key
+            try:
+                result = await fetch(session, key)
+            except OptionalFeedError as err:
+                state["error"] = str(err)
+                _LOGGER.debug("Optional %s feed failed: %s", feed, err)
+                continue
+            except Exception as err:  # noqa: BLE001 - optional feeds never break the main feed
+                state["error"] = str(err) or type(err).__name__
+                _LOGGER.debug("Optional %s feed failed", feed, exc_info=True)
+                continue
+            state["error"] = None
+            state["success"] = now
+            if feed == "roads":
+                self._road_incidents = result
+            else:
+                self._air_records = result
+
     def _filter_for_zone(self, zone: ZoneConfig, now: datetime) -> list[VicEmergencyIncident]:
         filtered: list[VicEmergencyIncident] = []
 
@@ -264,6 +327,12 @@ class VicEmergencyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             ):
                 filtered.append(view)
 
+        if zone.roads_key and self.optional_ok("roads") and "transport" not in zone.exclude_categories:
+            for road in self._road_incidents:
+                view = road.for_zone(zone.latitude, zone.longitude)
+                if view.distance_km is not None and view.distance_km <= zone.radius_km:
+                    filtered.append(view)
+
         if zone.show_earthquakes and "quake" not in zone.exclude_categories:
             for quake in self._all_quakes:
                 if (quake.magnitude or 0) < zone.quake_min_magnitude:
@@ -274,6 +343,23 @@ class VicEmergencyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 view = quake.for_zone(zone.latitude, zone.longitude)
                 if view.distance_km is not None and view.distance_km <= zone.radius_km:
                     filtered.append(view)
+
+        # VicEmergency repeats Geoscience Australia's earthquakes in its own feed.
+        # Show each quake once: keep the GA report (magnitude, felt reports) and
+        # drop the VicEmergency copy, carrying its link across.
+        ga_views = {i.id: i for i in filtered if str(i.id).startswith("ga-")}
+        if ga_views:
+            links: dict[str, str] = {}
+            kept: list[VicEmergencyIncident] = []
+            for inc in filtered:
+                if inc.category1 == "Earthquake" and inc.id not in ga_views:
+                    match = next((g for g in ga_views.values() if _same_quake(inc, g)), None)
+                    if match is not None:
+                        if inc.link and not match.link:
+                            links.setdefault(match.id, inc.link)
+                        continue
+                kept.append(inc)
+            filtered = [replace(i, link=links[i.id]) if i.id in links else i for i in kept]
 
         # Warnings covering home first, then nearest first
         filtered.sort(
@@ -334,3 +420,20 @@ class VicEmergencyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
         shortest = min(z.scan_interval for z in self._zones.values())
         self.update_interval = timedelta(seconds=shortest)
+
+
+QUAKE_MATCH_KM = 10
+QUAKE_MATCH_SECONDS = 300
+
+
+def _same_quake(a: VicEmergencyIncident, b: VicEmergencyIncident) -> bool:
+    """A VicEmergency earthquake and a Geoscience Australia one are the same event."""
+    if a.created is None or b.created is None:
+        return False
+    try:
+        gap = abs((a.created - b.created).total_seconds())
+    except TypeError:
+        return False
+    if gap > QUAKE_MATCH_SECONDS:
+        return False
+    return haversine(a.latitude, a.longitude, b.latitude, b.longitude) <= QUAKE_MATCH_KM

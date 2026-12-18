@@ -25,6 +25,8 @@ CONF_QUAKE_MAX_AGE_H = "quake_max_age_hours"
 CONF_ALERT_LEVEL = "alert_level"
 CONF_AEMO_ENABLED = "aemo_enabled"
 CONF_AEMO_SCAN_INTERVAL = "aemo_scan_interval"
+CONF_ROADS_KEY = "roads_key"
+CONF_EPA_KEY = "epa_key"
 
 DEFAULT_NAME = "VicEmergency"
 DEFAULT_RADIUS = 50.0  # km
@@ -71,6 +73,23 @@ NEMWEB_SCADA_DIR = f"{NEMWEB_BASE}/Dispatch_SCADA/"
 NEMWEB_MTPASA_DIR = f"{NEMWEB_BASE}/MTPASA_DUIDAvailability/"
 NEMWEB_NOTICE_DIR = f"{NEMWEB_BASE}/Market_Notice/"
 AEMO_ATTRIBUTION = "Data from AEMO NEMWeb (Australian Energy Market Operator)"
+
+# Optional feeds (each user's own free key) — same limits as the widget
+ROADS_URL = (
+    "https://api.opendata.transport.vic.gov.au/api/opendata/roads/disruptions/unplanned/v3"
+    "?page=1&limit=500"
+)
+AIR_URL = (
+    "https://gateway.api.epa.vic.gov.au/environmentMonitoring/v1/sites"
+    "?environmentalSegment=air"
+)
+ROADS_SIGNUP_URL = "https://opendata-signup.transport.vic.gov.au/"
+EPA_SIGNUP_URL = "https://portal.api.epa.vic.gov.au/"
+AIRWATCH_URL = "https://www.epa.vic.gov.au/check-air-and-water-quality"
+ROADS_MIN_INTERVAL = 240  # seconds between road disruption fetches
+AIR_MIN_INTERVAL = 900  # seconds between air quality fetches
+OPTIONAL_KEEP_MINUTES = 30  # last good answer is shown for this long
+AIR_MAX_KM = 60
 
 # A feed whose own "lastUpdated" is older than this is reported as stale
 FEED_STALE_MINUTES = 30
@@ -155,6 +174,7 @@ SUMMARY_GROUPS: list[str] = [
     "hazmat_health",
     "outages_closures",
     "quake",
+    "other",
 ]
 
 GROUP_FRIENDLY_NAMES: dict[str, str] = {
@@ -165,6 +185,7 @@ GROUP_FRIENDLY_NAMES: dict[str, str] = {
     "hazmat_health": "Hazmat & Health",
     "outages_closures": "Outages & Closures",
     "quake": "Quake",
+    "other": "Other",
 }
 
 # ---------------------------------------------------------------------------
@@ -230,6 +251,7 @@ GROUP_ICONS: dict[str, str] = {
     "hazmat_health": "mdi:biohazard",
     "outages_closures": "mdi:road-variant",
     "quake": "mdi:earth",
+    "other": "mdi:alert-circle-outline",
 }
 
 # ---------------------------------------------------------------------------
@@ -284,6 +306,7 @@ AGENCIES: list[tuple[str, str]] = [
     (r"BOM", "Bureau of Meteorology"),
     (r"EPA", "EPA Victoria"),
     (r"POL", "Victoria Police"),
+    (r"DTP", "Department of Transport and Planning"),
 ]
 
 # ---------------------------------------------------------------------------

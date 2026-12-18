@@ -39,13 +39,17 @@
           "quake_min_magnitude": "Smallest earthquake magnitude",
           "quake_max_age_hours": "Earthquakes from the last (hours)",
           "aemo_enabled": "Victorian coal generators and reserve (AEMO)",
-          "aemo_scan_interval": "AEMO update interval (seconds)"
+          "aemo_scan_interval": "AEMO update interval (seconds)",
+          "roads_key": "Road disruptions key (optional)",
+          "epa_key": "Air quality key (optional)"
         },
         "data_description": {
           "alert_level": "Sets the Warning Alert binary sensor and the vicemergency_warning event.",
           "aemo_enabled": "Adds a Grid device with Yallourn / Loy Yang output and Lack of Reserve (LOR) sensors. Enable it on one zone only.",
           "aemo_scan_interval": "Dispatch data is published every 5 minutes. Use a longer interval on a slow or busy network.",
-          "quake_max_age_hours": "The feed covers the last 7 days (168 hours)."
+          "quake_max_age_hours": "The feed covers the last 7 days (168 hours).",
+          "roads_key": "Crashes, closures and hazards from the Department of Transport and Planning, listed under Transport. Free key from the Transport Victoria Open Data Portal (opendata-signup.transport.vic.gov.au): My Account → Profile → API Tokens → Subscription Keys. Leave empty to switch off.",
+          "epa_key": "Current rating at the nearest EPA Victoria air monitoring site within 60 km. Free key from the EPA Developer Portal (portal.api.epa.vic.gov.au) — subscribe to Environment Monitoring. Leave empty to switch off."
         }
       }
     }

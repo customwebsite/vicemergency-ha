@@ -12,6 +12,7 @@ from .aemo_coordinator import AemoCoordinator
 from .const import AEMO_ATTRIBUTION, ATTRIBUTION, DOMAIN, MANUFACTURER
 from .coordinator import VicEmergencyCoordinator
 from .feed.entry import VicEmergencyIncident
+from .feed.radio import cfa_radio_url
 
 
 def zone_device_info(entry: ConfigEntry, zone_name: str) -> DeviceInfo:
@@ -40,7 +41,14 @@ def incident_summary(i: VicEmergencyIncident) -> dict[str, Any]:
         "bearing": i.bearing,
         "issued": i.issued.isoformat() if i.issued else None,
         "agency": i.agency,
+        "latitude": round(i.latitude, 5),
+        "longitude": round(i.longitude, 5),
+        "category_key": i.event_type or i.category1,
     }
+    if radio := cfa_radio_url(i.source_org, i.latitude, i.longitude):
+        data["cfa_radio"] = radio
+    if i.source_org == "DTP" and i.description:
+        data["advice"] = i.description
     if i.warning_level:
         data["warning_level"] = i.warning_level
         data["action"] = i.action

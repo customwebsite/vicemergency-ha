@@ -32,6 +32,8 @@ from .const import (
     CONF_RADIUS,
     CONF_SCAN_INTERVAL,
     CONF_SHOW_EARTHQUAKES,
+    CONF_EPA_KEY,
+    CONF_ROADS_KEY,
     DEFAULT_AEMO_ENABLED,
     DEFAULT_AEMO_SCAN_INTERVAL,
     DEFAULT_ALERT_LEVEL,
@@ -159,6 +161,8 @@ def _zone_config(entry: ConfigEntry) -> ZoneConfig:
         quake_min_magnitude=float(opts.get(CONF_QUAKE_MIN_MAG, DEFAULT_QUAKE_MIN_MAG)),
         quake_max_age_hours=float(opts.get(CONF_QUAKE_MAX_AGE_H, DEFAULT_QUAKE_MAX_AGE_H)),
         alert_level=opts.get(CONF_ALERT_LEVEL, DEFAULT_ALERT_LEVEL),
+        roads_key=str(opts.get(CONF_ROADS_KEY) or "").strip(),
+        epa_key=str(opts.get(CONF_EPA_KEY) or "").strip(),
     )
 
 

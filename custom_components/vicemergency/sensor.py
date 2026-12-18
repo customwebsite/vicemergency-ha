@@ -23,6 +23,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import VicEmergencyConfigEntry
 from .const import (
+    AIRWATCH_URL,
     FEED_STALE_MINUTES,
     GROUP_FRIENDLY_NAMES,
     GROUP_ICONS,
@@ -62,6 +63,10 @@ async def async_setup_entry(
         VicEmergencyFeedStatusSensor(coordinator, entry, zone_name),
         VicEmergencyFeedPublishedSensor(coordinator, entry, zone_name),
     ]
+
+    # Optional air quality (only when this zone has an EPA key)
+    if runtime.zone_config.epa_key:
+        entities.append(VicEmergencyAirQualitySensor(coordinator, entry, zone_name))
 
     if runtime.aemo is not None:
         entities.append(AemoCoalOutputSensor(runtime.aemo, entry, zone_name))
@@ -324,6 +329,48 @@ class VicEmergencyFeedStatusSensor(VicEmergencyBaseSensor):
             attrs["last_error"] = client.last_error
         if c.quake_last_error:
             attrs["earthquake_feed_error"] = c.quake_last_error
+        # Optional feeds: shown only when switched on (a key is set)
+        zone = c.zones.get(self._entry.entry_id)
+        for feed, label, on in (
+            ("roads", "road_disruptions", bool(zone and zone.roads_key)),
+            ("air", "air_quality", bool(zone and zone.epa_key)),
+        ):
+            if not on:
+                continue
+            state = c.optional[feed]
+            attrs[f"{label}_feed_ok"] = state["error"] is None and state["success"] is not None
+            if state["success"]:
+                attrs[f"{label}_last_success"] = state["success"].isoformat()
+            if state["error"]:
+                attrs[f"{label}_feed_error"] = state["error"]
+        return attrs
+
+
+class VicEmergencyAirQualitySensor(VicEmergencyBaseSensor):
+    """Air quality rating at the nearest EPA Victoria monitoring site (optional)."""
+
+    _attr_icon = "mdi:air-filter"
+    _attr_attribution = "Air quality data © EPA Victoria"
+
+    def __init__(self, coordinator, entry, zone_name: str) -> None:
+        super().__init__(coordinator, entry, zone_name)
+        self._attr_unique_id = f"{entry.entry_id}_air_quality"
+        self._attr_name = "Air Quality"
+
+    @property
+    def native_value(self) -> str | None:
+        air = self.coordinator.get_zone_air(self._entry.entry_id)
+        return air["rating"] if air else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        air = self.coordinator.get_zone_air(self._entry.entry_id)
+        attrs: dict[str, Any] = {"airwatch_url": AIRWATCH_URL}
+        if air:
+            attrs.update(air)
+        err = self.coordinator.optional["air"]["error"]
+        if err:
+            attrs["feed_error"] = err
         return attrs
 
 

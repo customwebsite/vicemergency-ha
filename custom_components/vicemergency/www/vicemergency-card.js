@@ -17,10 +17,10 @@
  *   coal_only: false             # optional — show only the coal / LOR report, always open
  *                                #   (e.g. on an energy prices dashboard; same code as the tile)
  *
- * @version 1.5.6
+ * @version 1.6.0
  */
 
-const CARD_VERSION = "1.5.6";
+const CARD_VERSION = "1.6.0";
 
 console.info(
   `%c VICEMERGENCY %c v${CARD_VERSION} `,
@@ -48,6 +48,7 @@ const GROUP_META = {
   hazmat_health:    { label: "Hazmat",            icon: "mdi:biohazard",         colour: "#43A047" },
   outages_closures: { label: "Outages",           icon: "mdi:flash-off",         colour: "#757575" },
   quake:            { label: "Quake",             icon: "mdi:earth",             colour: "#A1887F" },
+  other:            { label: "Other",             icon: "mdi:alert-circle-outline", colour: "#78909C" },
 };
 
 const FEEDTYPE_META = {
@@ -89,6 +90,78 @@ function agoText(iso) {
   if (isNaN(t)) return "";
   const h = (Date.now() - t) / 3600000;
   return h < 1 ? "<1 h ago" : h < 48 ? `${Math.round(h)} h ago` : `${Math.round(h / 24)} days ago`;
+}
+
+// Entity id for a zone sensor. Newer Home Assistant may put the area in front
+// ("sensor.syren_vicemergency_home_other_incidents"), so fall back to any id
+// that ends with the expected name.
+function findEntity(states, domain, prefix, suffix) {
+  const id = `${domain}.${prefix}_${suffix}`;
+  if (states[id]) return id;
+  const tail = `_${prefix}_${suffix}`;
+  return Object.keys(states).find((k) => k.startsWith(`${domain}.`) && k.endsWith(tail)) || id;
+}
+
+// Duplicate reports grouped, as in the widget: same type, within 3 km and
+// 30 minutes, none finished. Warnings, earthquakes and finished incidents are
+// never grouped. Every original report is kept in .reports.
+const GROUP_KM = 3;
+const GROUP_MIN = 30;
+const STATE_RANK = { responding: 2, under_control: 1, safe: 0 };
+
+function distKm(lat1, lon1, lat2, lon2) {
+  const r = (d) => d * Math.PI / 180;
+  const a = Math.sin(r(lat2 - lat1) / 2) ** 2 + Math.cos(r(lat1)) * Math.cos(r(lat2)) * Math.sin(r(lon2 - lon1) / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function groupable(inc) {
+  return (inc.feedtype || "incident") === "incident" && !inc.warning_level && !inc.home_inside
+    && (inc.magnitude === undefined || inc.magnitude === null)
+    && inc.status_class !== "safe" && isFinite(inc.latitude) && isFinite(inc.longitude);
+}
+
+function sameIncident(a, b) {
+  if ((a.category_key || a.category) !== (b.category_key || b.category)) return false;
+  const ta = Date.parse(a.issued), tb = Date.parse(b.issued);
+  if (isNaN(ta) || isNaN(tb) || Math.abs(ta - tb) > GROUP_MIN * 60000) return false;
+  return distKm(a.latitude, a.longitude, b.latitude, b.longitude) <= GROUP_KM;
+}
+
+function groupReports(incidents) {
+  const out = [];
+  const used = new Set();
+  incidents.forEach((a, i) => {
+    if (used.has(i)) return;
+    used.add(i);
+    const members = [a];
+    if (groupable(a)) {
+      for (let j = i + 1; j < incidents.length; j++) {
+        const b = incidents[j];
+        if (used.has(j) || !groupable(b)) continue;
+        if (members.some((m) => sameIncident(m, b))) { members.push(b); used.add(j); }
+      }
+    }
+    if (members.length === 1) { out.push(a); return; }
+    const nearest = members[0];  // list is sorted nearest first
+    const place = members.map((m) => m.location || "").sort((x, y) => y.length - x.length)[0];
+    const earliest = members.map((m) => m.issued).filter(Boolean).sort((x, y) => Date.parse(x) - Date.parse(y))[0];
+    const worst = members.slice().sort((x, y) => (STATE_RANK[y.status_class] ?? 1) - (STATE_RANK[x.status_class] ?? 1))[0];
+    out.push({
+      ...nearest,
+      id: "grp-" + members.map((m) => m.id).sort().join("+"),
+      location: place || nearest.location,
+      issued: earliest || nearest.issued,
+      status: worst.status,
+      status_class: worst.status_class,
+      resources: members.reduce((n, m) => n + (parseInt(m.resources, 10) || 0), 0),
+      link: members.map((m) => m.link).find(Boolean) || null,
+      cfa_radio: members.map((m) => m.cfa_radio).find(Boolean) || null,
+      agency: [...new Set(members.map((m) => m.agency).filter(Boolean))].join(", "),
+      reports: members,
+    });
+  });
+  return out;
 }
 
 function safeUrl(url) {
@@ -145,15 +218,17 @@ class VicEmergencyCard extends HTMLElement {
 
   _relatedEntityIds(prefix) {
     if (this._config.coal_only) return [this._config.entity, ...this._coalEntityIds(prefix)];
+    const s = this._hass.states;
     const ids = [this._config.entity];
     for (const key of Object.keys(GROUP_META)) {
-      ids.push(`sensor.${prefix}_${key}_incidents`);
+      ids.push(findEntity(s, "sensor", prefix, `${key}_incidents`));
     }
     ids.push(
-      `sensor.${prefix}_highest_warning_level`,
-      `sensor.${prefix}_nearest_incident`,
-      `sensor.${prefix}_feed_status`,
-      `binary_sensor.${prefix}_inside_warning_area`,
+      findEntity(s, "sensor", prefix, "highest_warning_level"),
+      findEntity(s, "sensor", prefix, "nearest_incident"),
+      findEntity(s, "sensor", prefix, "feed_status"),
+      findEntity(s, "sensor", prefix, "air_quality"),
+      findEntity(s, "binary_sensor", prefix, "inside_warning_area"),
     );
     if (this._config.show_coal) ids.push(...this._coalEntityIds(prefix));
     return ids;
@@ -183,7 +258,7 @@ class VicEmergencyCard extends HTMLElement {
     // Only re-render when one of our entities changed
     const key = this._relatedEntityIds(prefix)
       .map((id) => this._hass.states[id]?.last_updated || "-").join("|")
-      + `|${this._groupFilter || ""}|${this._coalOpen ? 1 : 0}`;
+      + `|${this._groupFilter || ""}|${this._coalOpen ? 1 : 0}|${[...(this._openGroups || [])].join(",")}`;
     if (!force && key === this._renderKey) return;
     this._renderKey = key;
 
@@ -242,6 +317,15 @@ class VicEmergencyCard extends HTMLElement {
         this._render(true);
       });
     });
+    this.querySelectorAll(".ve-reports-toggle").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._openGroups = this._openGroups || new Set();
+        const id = el.dataset.groupId;
+        if (this._openGroups.has(id)) this._openGroups.delete(id); else this._openGroups.add(id);
+        this._render(true);
+      });
+    });
     this.querySelector(".ve-coal-chip")?.addEventListener("click", () => {
       this._coalOpen = !this._coalOpen;
       this._render(true);
@@ -254,8 +338,8 @@ class VicEmergencyCard extends HTMLElement {
 
   _gatherData(prefix, totalState) {
     const s = this._hass.states;
-    const val = (suffix) => s[`sensor.${prefix}_${suffix}`];
-    const bval = (suffix) => s[`binary_sensor.${prefix}_${suffix}`];
+    const val = (suffix) => s[findEntity(s, "sensor", prefix, suffix)];
+    const bval = (suffix) => s[findEntity(s, "binary_sensor", prefix, suffix)];
     const usable = (st) => st && st.state !== "unknown" && st.state !== "unavailable";
 
     // Group counts (fall back to the total sensor's attributes)
@@ -290,7 +374,13 @@ class VicEmergencyCard extends HTMLElement {
       published: feedEntity?.attributes?.last_published || null,
       lastSuccess: feedEntity?.attributes?.last_success || null,
       quakeOk: feedEntity?.attributes?.earthquake_feed_ok,
+      roadsError: feedEntity?.attributes?.road_disruptions_feed_error || null,
+      airError: feedEntity?.attributes?.air_quality_feed_error || null,
     };
+
+    // Air quality (optional — only when the zone has an EPA key)
+    const airEntity = val("air_quality");
+    const air = usable(airEntity) ? { rating: airEntity.state, ...airEntity.attributes } : null;
 
     const total = parseInt(totalState.state, 10) || 0;
     const attrs = totalState.attributes || {};
@@ -330,7 +420,7 @@ class VicEmergencyCard extends HTMLElement {
       }
     }
 
-    return { total, groups, warningLevel, inside, nearest, feed, incidents, prefix, radio, coal };
+    return { total, groups, warningLevel, inside, nearest, feed, incidents, prefix, radio, coal, air };
   }
 
   // ─── Header ──────────────────────────────────────────────────
@@ -376,6 +466,14 @@ class VicEmergencyCard extends HTMLElement {
             <span class="ve-nearest-detail">${this._esc(data.nearest.category || data.nearest.title || "")}${data.nearest.location ? ` — ${this._esc(data.nearest.location)}` : ""}</span>
           </div>
         ` : ""}
+        ${data.air ? `
+          <a class="ve-air" href="${this._esc(safeUrl(data.air.airwatch_url) || "https://www.epa.vic.gov.au/check-air-and-water-quality")}" target="_blank" rel="noopener"
+             style="--air-colour: ${this._esc(/^#[0-9a-f]{3,8}$/i.test(data.air.colour || "") ? data.air.colour : "#90A4AE")}"
+             title="EPA air quality at ${this._esc(data.air.site || "")} (${this._esc(String(data.air.distance_km ?? ""))} km)${data.air.parameter ? ` — ${this._esc(data.air.parameter)}` : ""}${data.air.value != null ? ` ${this._esc(String(data.air.value))} ${this._esc(data.air.unit || "")}` : ""} — open EPA AirWatch">
+            <ha-icon icon="mdi:air-filter"></ha-icon>
+            <span>Air: <strong>${this._esc(data.air.rating)}</strong></span>
+            <span class="ve-air-site">${this._esc(data.air.site || "")}${data.air.distance_km != null ? ` · ${this._esc(String(data.air.distance_km))} km` : ""}</span>
+          </a>` : ""}
       </div>
     `;
   }
@@ -463,12 +561,26 @@ class VicEmergencyCard extends HTMLElement {
       </div>`;
     }
 
-    const list = this._groupFilter ? data.incidents.filter((i) => i.group === this._groupFilter) : data.incidents;
+    const list = groupReports(this._groupFilter ? data.incidents.filter((i) => i.group === this._groupFilter) : data.incidents);
     const max = this._config.max_incidents || 10;
     const shown = list.slice(0, max);
     const remaining = list.length - shown.length;
 
     const rows = shown.map((inc) => {
+      const open = inc.reports && this._openGroups?.has(inc.id);
+      return this._renderRow(inc, false)
+        + (open ? `<div class="ve-reports">${inc.reports.map((m) => this._renderRow(m, true)).join("")}</div>` : "");
+    }).join("");
+
+    const moreRow = remaining > 0
+      ? `<div class="ve-more">+ ${remaining} more incident${remaining !== 1 ? "s" : ""}</div>`
+      : "";
+
+    return `<div class="ve-incidents">${rows}${moreRow}</div>`;
+  }
+
+  _renderRow(inc, isMember) {
+    {
       const groupMeta = GROUP_META[inc.group] || {};
       const ft = FEEDTYPE_META[inc.feedtype] || FEEDTYPE_META.incident;
       const level = inc.warning_level;
@@ -493,16 +605,20 @@ class VicEmergencyCard extends HTMLElement {
       }
       const when = isQuake ? "" : whenText(inc.issued);
       const link = safeUrl(inc.link);
-      const adviceText = isWarning && inc.advice ? inc.advice.slice(0, 160) + (inc.advice.length > 160 ? "…" : "") : "";
+      const showAdvice = isWarning || String(inc.id || "").startsWith("dtp-");
+      const adviceText = showAdvice && inc.advice ? inc.advice.slice(0, 160) + (inc.advice.length > 160 ? "…" : "") : "";
+      const radio = safeUrl(inc.cfa_radio);
+      const reportsToggle = inc.reports && !isMember
+        ? `<span class="ve-reports-toggle" data-group-id="${this._esc(inc.id)}">${inc.reports.length} reports ${this._openGroups?.has(inc.id) ? "▾" : "▸"}</span>` : "";
       const statusClass = isWarning ? "" : `ve-status-${inc.status_class || "under_control"}`;
       const dotColour = isWarning ? lm.colour : (isQuake ? groupMeta.colour : ft.dot);
 
       return `
-        <div class="ve-incident ${statusClass} ${inc.home_inside ? "ve-incident--inside" : ""}" data-action="map"
+        <div class="ve-incident ${statusClass} ${inc.home_inside ? "ve-incident--inside" : ""} ${isMember ? "ve-incident--member" : ""}" data-action="map"
              title="${this._esc(inc.agency || "")}">
           <div class="ve-incident-dot ${isWarning ? "ve-dot-warning" : ""}" style="--dot-colour: ${dotColour}"></div>
           <div class="ve-incident-body">
-            <div class="ve-incident-title">${this._esc(displayTitle)}</div>
+            <div class="ve-incident-title">${this._esc(displayTitle)}${reportsToggle ? ` · ${reportsToggle}` : ""}</div>
             <div class="ve-incident-meta">
               <span class="ve-incident-cat" style="color: ${groupMeta.colour || "#666"}">${this._esc(displayCat)}</span>
               ${meta}
@@ -510,20 +626,15 @@ class VicEmergencyCard extends HTMLElement {
               ${parseInt(inc.resources, 10) > 0 ? `<span class="ve-incident-resources">🚒 ${this._esc(inc.resources)}</span>` : ""}
             </div>
             ${adviceText ? `<div class="ve-advice">${this._esc(adviceText)}</div>` : ""}
-            ${when || link ? `<div class="ve-incident-sub">
+            ${when || link || radio ? `<div class="ve-incident-sub">
               ${when ? `<span>${isWarning ? "Issued" : "Updated"} ${this._esc(when)}</span>` : ""}
               ${link ? `<a href="${this._esc(link)}" target="_blank" rel="noopener">${isWarning ? "Full warning" : (isQuake ? "Details" : "More info")}</a>` : ""}
+              ${radio ? `<a href="${this._esc(radio)}" target="_blank" rel="noopener" title="CFA dispatch channel for this district (free Broadcastify account needed)"><ha-icon class="ve-sub-icon" icon="mdi:radio-handheld"></ha-icon>CFA radio</a>` : ""}
             </div>` : ""}
           </div>
         </div>
       `;
-    }).join("");
-
-    const moreRow = remaining > 0
-      ? `<div class="ve-more">+ ${remaining} more incident${remaining !== 1 ? "s" : ""}</div>`
-      : "";
-
-    return `<div class="ve-incidents">${rows}${moreRow}</div>`;
+    }
   }
 
   // ─── Footer ──────────────────────────────────────────────────
@@ -534,7 +645,10 @@ class VicEmergencyCard extends HTMLElement {
       data.feed.published ? `VicEmergency published ${whenText(data.feed.published)}` : null,
       data.feed.status === "stale" && data.feed.lastSuccess ? `last good update ${whenText(data.feed.lastSuccess)}` : null,
       data.feed.quakeOk === false ? "earthquake feed unavailable" : null,
+      data.feed.roadsError ? `road disruptions feed not answering (${data.feed.roadsError})` : null,
+      data.feed.airError ? `EPA air quality feed not answering (${data.feed.airError})` : null,
     ].filter(Boolean).join(" · ");
+    const optWarn = data.feed.roadsError || data.feed.airError;
 
     const radio = data.radio || { name: "ABC Melbourne", freq: "774 AM", url: "https://www.abc.net.au/listen/live/melbourne" };
     const links = this._config.show_map_link
@@ -551,7 +665,7 @@ class VicEmergencyCard extends HTMLElement {
       <div class="ve-footer">
         <div class="ve-feed-status" title="${this._esc(notes)}">
           <span class="ve-feed-dot" style="background: ${fm.dot}"></span>
-          <span>${fm.label}${data.feed.published && data.feed.status !== "ok" ? ` · ${this._esc(whenText(data.feed.published))}` : ""}</span>
+          <span>${fm.label}${data.feed.published && data.feed.status !== "ok" ? ` · ${this._esc(whenText(data.feed.published))}` : ""}${optWarn ? " ⚠️" : ""}</span>
         </div>
         <div class="ve-footer-links">
           ${links}
@@ -589,6 +703,23 @@ class VicEmergencyCard extends HTMLElement {
         padding: 16px;
         font-family: var(--ha-card-header-font-family, inherit);
       }
+
+      /* ── Air quality ── */
+      .ve-air {
+        display: flex; align-items: center; gap: 8px; margin-top: 8px;
+        padding: 6px 10px; border-radius: 8px; text-decoration: none;
+        border: 1px solid var(--air-colour); color: var(--primary-text-color);
+        font-size: 0.85em;
+      }
+      .ve-air ha-icon { --mdc-icon-size: 18px; color: var(--air-colour); }
+      .ve-air strong { color: var(--air-colour); }
+      .ve-air-site { margin-left: auto; color: var(--secondary-text-color); font-size: 0.9em; }
+
+      /* ── Grouped reports ── */
+      .ve-reports-toggle { cursor: pointer; color: var(--primary-color); font-weight: 400; white-space: nowrap; }
+      .ve-reports { margin-left: 18px; border-left: 2px solid var(--divider-color, #444); padding-left: 6px; }
+      .ve-incident--member { opacity: 0.85; }
+      .ve-sub-icon { --mdc-icon-size: 14px; vertical-align: -2px; margin-right: 2px; }
 
       /* ── Header ── */
       .ve-header { margin-bottom: 16px; }
