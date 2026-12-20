@@ -17,10 +17,10 @@
  *   coal_only: false             # optional — show only the coal / LOR report, always open
  *                                #   (e.g. on an energy prices dashboard; same code as the tile)
  *
- * @version 1.6.0
+ * @version 1.6.2
  */
 
-const CARD_VERSION = "1.6.0";
+const CARD_VERSION = "1.6.2";
 
 console.info(
   `%c VICEMERGENCY %c v${CARD_VERSION} `,
@@ -533,7 +533,7 @@ class VicEmergencyCard extends HTMLElement {
       `<div class="ve-coal-forecast">Forecast LOR${w.level}${w.start ? ` ${dayTime(w.start)}` : ""}${w.end ? `–${hhmm(w.end)}` : ""}</div>`).join("");
     const units = coal.stations.flatMap((st) => (st.units || []).map((u) => `
       <div class="ve-coal-unit ${u.down ? "ve-coal-down" : ""}">
-        <span class="ve-coal-name">${this._esc(u.name)}</span>
+        <span class="ve-coal-name">${this._esc(u.name)}${((o) => o ? `<span class="ve-coal-owner">${o[1]}</span>` : "")([["YWPS", "EnergyAustralia"], ["LYA", "AGL"], ["LOYYB", "Alinta"]].find(([p]) => String(u.duid || "").startsWith(p)))}</span>
         <span class="ve-coal-bar"><span style="width: ${Math.max(0, Math.min(100, u.pct || 0))}%"></span></span>
         <span class="ve-coal-pct">${u.pct !== null && u.pct !== undefined ? `${u.pct}%` : "–"}</span>
         ${u.down && u.note ? `<div class="ve-coal-note">${this._esc(u.note)}</div>` : ""}
@@ -1050,7 +1050,8 @@ class VicEmergencyCard extends HTMLElement {
       .ve-coal-bar { height: 6px; border-radius: 3px; background: var(--divider-color, #e0e0e0); overflow: hidden; }
       .ve-coal-bar span { display: block; height: 100%; background: #78909C; }
       .ve-coal-pct { text-align: right; font-variant-numeric: tabular-nums; }
-      .ve-coal-down .ve-coal-name, .ve-coal-down .ve-coal-pct { color: #FF6D00; font-weight: 600; }
+      .ve-coal-down .ve-coal-name, .ve-coal-down .ve-coal-pct { color: #FF3B30; font-weight: 600; }
+      .ve-coal-owner { display: block; font-size: 0.8em; font-weight: 400; color: var(--secondary-text-color); }
       .ve-coal-note { grid-column: 1 / -1; color: var(--secondary-text-color); font-size: 0.9em; margin-top: -2px; }
 
       /* ── Warning rows, status and issue times ── */
