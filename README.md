@@ -117,6 +117,7 @@ Each zone creates the following entities, grouped under a device *VicEmergency &
 | `sensor.vicemergency_home_grid_coal_output` | Yallourn + Loy Yang A + Loy Yang B output, % of 4,890 MW. Attributes: total MW, units running, units down with planned/unplanned outage and expected return date, data time, `stale` (data older than 20 min) |
 | `sensor.vicemergency_home_grid_yallourn_output` / `_loy_yang_a_output` / `_loy_yang_b_output` | Per-station %, with each unit's MW, %, outage and return date |
 | `sensor.vicemergency_home_grid_lack_of_reserve` | `none` / `lor1` / `lor2` / `lor3` — AEMO's declared *actual* LOR for Victoria (counts for 12 h). Attribute `forecast`: upcoming forecast LOR notices |
+| `sensor.vicemergency_home_grid_power_sources` | Power supplied in Victoria (MW). Attributes: `sources` (coal, wind, hydro, grid batteries, gas, rooftop solar, solar farms, net from other states, each with MW and %), `states` (flow to or from each state), `net_import_mw`, data time, `stale` |
 | `binary_sensor.vicemergency_home_grid_reserve_warning` | Actual LOR2 or LOR3 declared for Victoria |
 | `binary_sensor.vicemergency_home_grid_coal_unit_outage` | At least one coal unit is down (under 10 MW) |
 
@@ -182,6 +183,17 @@ type: custom:vicemergency-card
 entity: sensor.vicemergency_home_total_incidents
 coal_only: true
 title: Victorian coal generators   # optional
+```
+
+### Victoria's power sources only
+
+Victoria's power by source, and the flows to and from other states. Needs AEMO grid data turned on in the integration options.
+
+```yaml
+type: custom:vicemergency-card
+entity: sensor.vicemergency_home_total_incidents
+sources_only: true
+title: Victoria's power   # optional
 ```
 
 ---

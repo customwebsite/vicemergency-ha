@@ -44,6 +44,52 @@ COAL_DOWN_MW = 10  # below this a unit counts as down
 SCADA_STALE_MINUTES = 20
 OUTAGE_DAYS_PER_UNIT = 60
 
+# Victoria's other power sources: every VIC1 unit in AEMO's NEM Registration and
+# Exemption List (Dec 2026). New wind farms, batteries etc. must be added here.
+VIC_SOURCES: dict[str, str] = {
+    "wind": (
+        "ARWF1 BALDHWF1 BRYB1WF1 BRYB2WF2 BULGANA1 CBWF1 CHALLHWF CHPSTWF1 CHYTWF1 CODRNGTON "
+        "CROWLWF1 DIAPURWF1 DUNDWF1 DUNDWF2 DUNDWF3 ELAINWF1 FNWF1 FSWF1 GPWFEST1 GPWFEST2 "
+        "GPWFEST3 GPWFWST1 GPWFWST2 HD1WF1 HEPWIND1 KIATAWF1 MACARTH1 MAROOWF1 MERCER01 MLWF1 "
+        "MOORAWF1 MRTLSWF1 MTGELWF1 MUWAWF1 MUWAWF2 OAKLAND1 RYANCWF1 SALTCRK1 STOCKYD1 TIMWEST "
+        "TOORAWF WAUBRAWF WONWP YAMBUKWF YAWWF1 YENDWF1 YSWF1"
+    ),
+    "hydro": (
+        "BAPS CLOVER DARTM1 EILDON1 EILDON2 EILDON3 GLENMAG1 HLMSEW01 HUMEV MCKAY1 MURRAY "
+        "RUBICON WILLHOV1 WKIEWA1 YWNGAHYD"
+    ),
+    "battery": (
+        "BALB1 BULBES1 FULBESS1 GANNB1 HBESS1 KESSB1 LVES1 MOORABS1 MREHA1 MREHA2 MREHA3 "
+        "MRNBESS1 PIBESS1 PLBESS1 RANGEB1 TRGBESS1 VBB1 WOORB1"
+    ),
+    "gas": (
+        "AGLSOM BDL01 BDL02 HASTING1 HASTING2 HASTING3 JLA01 JLA02 JLA03 JLA04 JLB01 JLB02 JLB03 "
+        "LNGS1 LNGS2 LONGFORD MORTLK11 MORTLK12 NPS TGNSS1 VPGS1 VPGS2 VPGS3 VPGS4 VPGS5 VPGS6"
+    ),
+    "solar": (
+        "BANN1 COHUNSF1 CRWARP1 FULSF1 GANNSF1 GIRGSF GLENSF1 GLRWNSF1 GOESF1 KARSF1 KERNGSP1 "
+        "KIAMSF1 LANCSF1 MOKOSF1 NUMURSF1 WEMENSF1 WINNSF1 WINTSF1 WNSF1 WUNUSF1 YATSF1"
+    ),
+}
+SOURCE_BY_DUID = {
+    **{duid: key for key, duids in VIC_SOURCES.items() for duid in duids.split()},
+    **{duid: "coal" for duid in COAL_DUIDS},
+}
+# key, name - in the order shown on the card
+SOURCE_NAMES: list[tuple[str, str]] = [
+    ("coal", "Coal"), ("wind", "Wind"), ("hydro", "Hydro"), ("battery", "Grid batteries"),
+    ("gas", "Gas"), ("rooftop", "Rooftop solar"), ("solar", "Solar farms"),
+    ("interstate", "Other states (net)"),
+]
+# Interconnector -> (state, sign that makes power INTO Victoria positive)
+INTERCONNECTORS: dict[str, tuple[str, int]] = {
+    "T-V-MNSP1": ("Tasmania", 1),
+    "VIC1-NSW1": ("NSW", -1),
+    "V-SA": ("South Australia", -1),
+    "V-S-MNSP1": ("South Australia", -1),
+}
+ROOFTOP_MAX_AGE_MINUTES = 120  # half-hourly, published up to about an hour late
+
 LOR_LABELS = {
     0: "No reserve warnings",
     1: "LOR1 — reserves tightening, early watch",
@@ -54,6 +100,8 @@ LOR_COLOURS = {0: "#8E8E93", 1: "#B0BEC5", 2: "#FF9800", 3: "#D50000"}
 
 SCADA_PREFIX = "PUBLIC_DISPATCHSCADA_"
 MTPASA_PREFIX = "PUBLIC_MTPASADUIDAVAILABILITY_"
+DISPATCHIS_PREFIX = "PUBLIC_DISPATCHIS_"
+ROOFTOP_PREFIX = "PUBLIC_ROOFTOP_PV_ACTUAL_SATELLITE_"
 # Errors a truncated or corrupt zip raises while it is being read
 _ZIP_ERRORS = (zipfile.BadZipFile, EOFError, OSError, zlib.error, UnicodeError)
 _NOTICE_RE = re.compile(r"NEMITWEB1_MKTNOTICE_\d+\.R(\d+)")
@@ -106,12 +154,22 @@ def parse_scada_zip(data: bytes) -> dict[str, Any]:
     """
     zf, name = _open_single_csv(data)
     units: dict[str, float] = {}
+    sources: dict[str, float] = {}
     when: str | None = None
     try:
         with zf, zf.open(name) as fh:
             for row in csv.reader(io.TextIOWrapper(fh, "ascii", errors="replace")):
                 if len(row) < 7 or row[0] != "D" or row[2] != "UNIT_SCADA":
                     continue
+                if source := SOURCE_BY_DUID.get(row[5]):
+                    try:
+                        mw = float(row[6])
+                    except ValueError:
+                        mw = 0.0
+                    # Only batteries can take power in; others' small negatives are own use
+                    sources[source] = sources.get(source, 0.0) + (
+                        mw if source == "battery" else max(0.0, mw)
+                    )
                 if row[5] in COAL_DUIDS:
                     try:
                         units[row[5]] = float(row[6])
@@ -122,7 +180,50 @@ def parse_scada_zip(data: bytes) -> dict[str, Any]:
         raise AemoParseError(f"damaged SCADA zip: {err}") from err
     if not units or not when:
         raise AemoParseError("no coal units in SCADA file")
-    return {"time": when, "units": units}
+    return {"time": when, "units": units, "sources": {k: round(v, 1) for k, v in sources.items()}}
+
+
+def _report_rows(data: bytes, table: str) -> list[dict[str, str]]:
+    """Rows of one table in a NEMWeb report zip, keyed by its header names."""
+    zf, name = _open_single_csv(data)
+    header: list[str] = []
+    rows: list[dict[str, str]] = []
+    try:
+        with zf, zf.open(name) as fh:
+            for row in csv.reader(io.TextIOWrapper(fh, "ascii", errors="replace")):
+                if len(row) < 5 or row[2] != table:
+                    continue
+                if row[0] == "I":
+                    header = row
+                elif row[0] == "D" and header:
+                    rows.append(dict(zip(header, row)))
+    except _ZIP_ERRORS as err:
+        raise AemoParseError(f"damaged {table} zip: {err}") from err
+    return rows
+
+
+def parse_dispatchis_zip(data: bytes) -> dict[str, Any]:
+    """Metered flow between Victoria and each state; positive = into Victoria."""
+    flows: dict[str, float] = {}
+    when = None
+    for row in _report_rows(data, "INTERCONNECTORRES"):
+        link = INTERCONNECTORS.get(row.get("INTERCONNECTORID", ""))
+        if not link:
+            continue
+        state, sign = link
+        flows[state] = flows.get(state, 0.0) + sign * float(row.get("METEREDMWFLOW") or 0)
+        when = when or row.get("SETTLEMENTDATE")
+    if not flows or not when:
+        raise AemoParseError("no Victorian interconnectors in DispatchIS file")
+    return {"time": when, "flows": {k: round(v, 1) for k, v in flows.items()}}
+
+
+def parse_rooftop_zip(data: bytes) -> dict[str, Any]:
+    """AEMO's estimate of Victorian rooftop solar for the latest half hour."""
+    for row in _report_rows(data, "ACTUAL"):
+        if row.get("REGIONID") == "VIC1":
+            return {"time": row.get("INTERVAL_DATETIME", ""), "mw": round(float(row.get("POWER") or 0), 1)}
+    raise AemoParseError("no Victorian rooftop solar in file")
 
 
 def parse_mtpasa_zip(data: bytes) -> list[list[Any]]:
@@ -308,6 +409,60 @@ def lor_status(notices: list[list[str]] | None, now: datetime) -> tuple[int | No
         }
         for c in forecast[:3]
     ]
+
+
+def summarise_sources(
+    scada: dict[str, Any] | None,
+    flows: dict[str, Any] | None,
+    rooftop: dict[str, Any] | None,
+    now: datetime,
+    dark: bool = False,
+) -> dict[str, Any] | None:
+    """Each source's share of the power supplied in Victoria, and flows between states.
+
+    The total is Victorian generation plus net imports; when Victoria exports
+    overall, it is Victorian generation, part of which goes to other states.
+    """
+    when = nem_time(scada.get("time", "")) if scada else None
+    if not scada or not scada.get("sources") or when is None:
+        return None
+    mw: dict[str, float | None] = {k: scada["sources"].get(k, 0.0) for k, _ in SOURCE_NAMES}
+
+    roof_time = nem_time(rooftop.get("time", "")) if rooftop else None
+    if dark:
+        mw["rooftop"], roof_time = 0.0, None  # the estimate runs up to an hour late
+    elif roof_time and now - roof_time <= timedelta(minutes=ROOFTOP_MAX_AGE_MINUTES):
+        mw["rooftop"] = rooftop["mw"]
+    else:
+        mw["rooftop"], roof_time = None, None
+
+    flow_time = nem_time(flows.get("time", "")) if flows else None
+    links: dict[str, float] = {}
+    if flow_time and now - flow_time <= timedelta(minutes=SCADA_STALE_MINUTES):
+        links = flows["flows"]
+    net = round(sum(links.values()), 1) if links else None
+    mw["interstate"] = net
+
+    total = sum(max(0.0, v or 0.0) for v in mw.values())
+    return {
+        "time": when.isoformat(),
+        "stale": (now - when) > timedelta(minutes=SCADA_STALE_MINUTES),
+        "total_mw": round(total),
+        "net_import_mw": net,
+        "rooftop_time": roof_time.isoformat() if roof_time else None,
+        "sources": [
+            {
+                "key": key,
+                "name": name,
+                "mw": mw[key],
+                "pct": round(max(0.0, mw[key]) / total * 100, 1) if total and mw[key] is not None else None,
+            }
+            for key, name in SOURCE_NAMES
+        ],
+        "states": [
+            {"name": name, "mw": v} for name, v in sorted(links.items(), key=lambda i: -i[1])
+        ],
+    }
 
 
 def summarise(

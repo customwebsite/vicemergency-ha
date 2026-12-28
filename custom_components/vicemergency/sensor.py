@@ -16,7 +16,7 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorStateClass,
 )
-from homeassistant.const import PERCENTAGE, UnitOfLength
+from homeassistant.const import PERCENTAGE, UnitOfLength, UnitOfPower
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -75,6 +75,7 @@ async def async_setup_entry(
             for key, name, *_ in COAL_SITES
         )
         entities.append(AemoLorSensor(runtime.aemo, entry, zone_name))
+        entities.append(AemoPowerSourcesSensor(runtime.aemo, entry, zone_name))
 
     async_add_entities(entities)
 
@@ -470,6 +471,43 @@ class AemoStationOutputSensor(AemoEntity, SensorEntity):
             "longitude": s.get("longitude"),
             "data_time": self._data.get("time"),
             "stale": self._data.get("stale"),
+        }
+
+
+class AemoPowerSourcesSensor(AemoEntity, SensorEntity):
+    """Power supplied in Victoria (MW), by source, and flows to and from other states."""
+
+    _attr_native_unit_of_measurement = UnitOfPower.MEGA_WATT
+    _attr_device_class = SensorDeviceClass.POWER
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:transmission-tower"
+
+    def __init__(self, coordinator, entry, zone_name: str) -> None:
+        super().__init__(coordinator, entry, zone_name, "power_sources")
+        self._attr_name = "Power Sources"
+
+    @property
+    def _mix(self) -> dict[str, Any]:
+        return self._data.get("power_sources") or {}
+
+    @property
+    def available(self) -> bool:
+        return bool(self._mix)
+
+    @property
+    def native_value(self) -> int | None:
+        return self._mix.get("total_mw")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        m = self._mix
+        return {
+            "sources": m.get("sources") or [],
+            "states": m.get("states") or [],
+            "net_import_mw": m.get("net_import_mw"),
+            "rooftop_time": m.get("rooftop_time"),
+            "data_time": m.get("time"),
+            "stale": m.get("stale"),
         }
 
 

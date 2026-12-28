@@ -70,6 +70,8 @@ QUAKE_ATTRIBUTION = (
 # AEMO NEMWeb public reports
 NEMWEB_BASE = "https://nemweb.com.au/Reports/Current"
 NEMWEB_SCADA_DIR = f"{NEMWEB_BASE}/Dispatch_SCADA/"
+NEMWEB_DISPATCHIS_DIR = f"{NEMWEB_BASE}/DispatchIS_Reports/"
+NEMWEB_ROOFTOP_DIR = f"{NEMWEB_BASE}/ROOFTOP_PV/ACTUAL/"
 NEMWEB_MTPASA_DIR = f"{NEMWEB_BASE}/MTPASA_DUIDAvailability/"
 NEMWEB_NOTICE_DIR = f"{NEMWEB_BASE}/Market_Notice/"
 AEMO_ATTRIBUTION = "Data from AEMO NEMWeb (Australian Energy Market Operator)"

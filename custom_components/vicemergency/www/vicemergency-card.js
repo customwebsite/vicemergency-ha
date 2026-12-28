@@ -16,11 +16,12 @@
  *   coal_entity: sensor.vicemergency_home_grid_coal_output  # optional override
  *   coal_only: false             # optional — show only the coal / LOR report, always open
  *                                #   (e.g. on an energy prices dashboard; same code as the tile)
+ *   sources_only: false          # optional — show only Victoria's power sources and state flows
  *
- * @version 1.6.2
+ * @version 1.8.0
  */
 
-const CARD_VERSION = "1.6.2";
+const CARD_VERSION = "1.8.0";
 
 console.info(
   `%c VICEMERGENCY %c v${CARD_VERSION} `,
@@ -205,18 +206,20 @@ class VicEmergencyCard extends HTMLElement {
       this._config.show_coal = true;
       if (!config.title) this._config.title = "Victorian coal generators";
     }
+    if (this._config.sources_only && !config.title) this._config.title = "Victoria's power";
     this._renderKey = null;
     if (this._hass) this._render();
   }
 
   getCardSize() {
-    if (this._config?.coal_only) return 6;
+    if (this._config?.coal_only || this._config?.sources_only) return 6;
     return this._config?.compact ? 3 : 5;
   }
 
   // ─── Rendering ───────────────────────────────────────────────
 
   _relatedEntityIds(prefix) {
+    if (this._config.sources_only) return [this._sourcesEntityId(prefix)];
     if (this._config.coal_only) return [this._config.entity, ...this._coalEntityIds(prefix)];
     const s = this._hass.states;
     const ids = [this._config.entity];
@@ -232,6 +235,10 @@ class VicEmergencyCard extends HTMLElement {
     );
     if (this._config.show_coal) ids.push(...this._coalEntityIds(prefix));
     return ids;
+  }
+
+  _sourcesEntityId(prefix) {
+    return this._config.sources_entity || `sensor.${prefix}_grid_power_sources`;
   }
 
   _coalEntityIds(prefix) {
@@ -258,9 +265,22 @@ class VicEmergencyCard extends HTMLElement {
     // Only re-render when one of our entities changed
     const key = this._relatedEntityIds(prefix)
       .map((id) => this._hass.states[id]?.last_updated || "-").join("|")
-      + `|${this._groupFilter || ""}|${this._coalOpen ? 1 : 0}|${[...(this._openGroups || [])].join(",")}`;
+      + `|${this._hass.themes?.darkMode ? 1 : 0}|${this._groupFilter || ""}|${this._coalOpen ? 1 : 0}|${[...(this._openGroups || [])].join(",")}`;
     if (!force && key === this._renderKey) return;
     this._renderKey = key;
+
+    // Sources-only mode: Victoria's power by source, and flows between states
+    if (this._config.sources_only) {
+      this.innerHTML = `
+        <ha-card>
+          <style>${this._styles()}</style>
+          <div class="ve-card">
+            ${this._renderSourcesPanel(this._hass.states[this._sourcesEntityId(prefix)])}
+          </div>
+        </ha-card>
+      `;
+      return;
+    }
 
     // Gather all related entities
     const data = this._gatherData(prefix, state);
@@ -520,6 +540,85 @@ class VicEmergencyCard extends HTMLElement {
   }
 
   // ─── Coal / reserve panel ────────────────────────────────────
+
+  _renderSourcesPanel(e) {
+    const a = e?.attributes || {};
+    const title = this._config.title ? this._esc(this._config.title) : "";
+    if (!e || !(a.sources || []).length) {
+      return `<div class="ve-coal-title">${title}</div><div class="ve-empty"><ha-icon icon="mdi:transmission-tower-off"></ha-icon><span>No power source data from AEMO yet</span></div>`;
+    }
+    const LOOK = {
+      coal: ["mdi:factory", "#8197A1"], wind: ["mdi:wind-turbine", "#64B5F6"],
+      hydro: ["mdi:hydro-power", "#1E78D0"], battery: ["mdi:battery-high", "#9C8ADE"],
+      gas: ["mdi:fire", "#E9724C"], rooftop: ["mdi:home-roof", "#F4B400"],
+      solar: ["mdi:solar-panel-large", "#F4B400"], interstate: ["mdi:transmission-tower-import", "var(--ve-in)"],
+    };
+    const mw = (v) => `${Math.abs(Math.round(v)).toLocaleString("en-AU")} MW`;
+    const hhmm = (iso) => new Date(iso).toLocaleTimeString("en-AU", { ...MEL_TZ, hour: "numeric", minute: "2-digit" });
+    const list = (names) => names.map((n, i) => this._esc(i ? n.toLowerCase() : n)).join(", ");
+    const known = (s) => s.mw !== null && s.mw !== undefined;
+    const total = a.sources.reduce((t, s) => t + Math.max(0, s.mw || 0), 0);
+    const share = (s) => (total ? Math.max(0, s.mw || 0) / total * 100 : 0);
+
+    // Headline: the overall balance with the other states
+    const net = known({ mw: a.net_import_mw }) ? a.net_import_mw : null;
+    const made = mw(total - Math.max(0, net || 0));
+    let head = `<div class="ve-src-head">Making ${made}</div><div class="ve-src-sub">Flows between states unavailable</div>`;
+    if (net !== null && net <= -1) {
+      head = `<div class="ve-src-head ve-out">Exporting ${mw(net)}</div><div class="ve-src-sub">Making ${made}, more than it needs</div>`;
+    } else if (net !== null && net >= 1) {
+      head = `<div class="ve-src-head ve-in">Importing ${mw(net)}</div><div class="ve-src-sub">Making ${made}, the rest comes from other states</div>`;
+    } else if (net !== null) {
+      head = `<div class="ve-src-head">In balance</div><div class="ve-src-sub">Making ${made}, about what it needs</div>`;
+    }
+
+    // Largest first; sources making almost nothing share one line
+    const active = a.sources.filter((s) => share(s) >= 0.5).sort((x, y) => y.mw - x.mw);
+    const rows = active.map((s) => {
+      const [icon, colour] = LOOK[s.key] || ["mdi:flash", "#9E9E9E"];
+      return `
+        <div class="ve-src">
+          <ha-icon icon="${icon}" style="color: ${colour}"></ha-icon>
+          <span class="ve-src-main">
+            <span class="ve-src-top"><span>${s.key === "interstate" ? "From other states" : this._esc(s.name)}</span><span class="ve-src-mw">${mw(s.mw)}</span></span>
+            <span class="ve-src-bar"><span style="width: ${Math.min(100, share(s))}%; background: ${colour}"></span></span>
+          </span>
+          <span class="ve-src-pct">${Math.round(share(s))}%</span>
+        </div>`;
+    }).join("");
+    const rest = a.sources.filter((s) => s.key !== "interstate" && !active.includes(s));
+    const charging = rest.find((s) => s.key === "battery" && known(s) && s.mw <= -10);
+    const idle = rest.filter((s) => known(s) && s !== charging).map((s) => s.name);
+    const missing = rest.filter((s) => !known(s)).map((s) => s.name);
+    const notes = [
+      charging ? `Grid batteries are charging: ${mw(charging.mw)}` : "",
+      idle.length ? `Little or nothing now: ${list(idle)}` : "",
+      missing.length ? `No data: ${list(missing)}` : "",
+      a.rooftop_time && active.some((s) => s.key === "rooftop") ? `Rooftop solar is an estimate for ${hhmm(a.rooftop_time)}` : "",
+    ].filter(Boolean).map((n) => `<div class="ve-src-note">${n}</div>`).join("");
+
+    // One bar per state with zero in the middle: exports to the left, imports to the right
+    const links = [...(a.states || [])].sort((x, y) => Math.abs(y.mw) - Math.abs(x.mw));
+    const scale = Math.max(1000, ...links.map((s) => Math.abs(s.mw)));
+    const states = links.map((s) => {
+      const cls = s.mw <= -1 ? "ve-out" : s.mw >= 1 ? "ve-in" : "";
+      const width = cls ? Math.abs(s.mw) / scale * 50 : 0;
+      return `
+        <div class="ve-link">
+          <span class="ve-src-top"><span>${this._esc(s.name)}</span><span class="ve-link-mw ${cls}">${cls ? `${mw(s.mw)} ${s.mw < 0 ? "out" : "in"}` : "no flow"}</span></span>
+          <span class="ve-link-bar"><span class="${cls}" style="width: ${width}%; ${s.mw < 0 ? "right" : "left"}: 50%"></span></span>
+        </div>`;
+    }).join("");
+    return `<div class="ve-sources ${this._hass?.themes?.darkMode ? "ve-sources--dark" : ""}">
+      <div class="ve-src-title"><span>${title}</span><span class="ve-src-mw">${a.data_time ? hhmm(a.data_time) : ""}${a.stale ? " (old data)" : ""}</span></div>
+      ${head}${rows}${notes}
+      ${states ? `<div class="ve-links">
+        <div class="ve-src-title"><span>Between states</span></div>
+        <div class="ve-links-key"><span class="ve-out">← Exporting</span><span class="ve-in">Importing →</span></div>
+        ${states}
+      </div>` : ""}
+    </div>`;
+  }
 
   _renderCoalPanel(coal) {
     const a = coal.attrs;
@@ -1053,6 +1152,29 @@ class VicEmergencyCard extends HTMLElement {
       .ve-coal-down .ve-coal-name, .ve-coal-down .ve-coal-pct { color: #FF3B30; font-weight: 600; }
       .ve-coal-owner { display: block; font-size: 0.8em; font-weight: 400; color: var(--secondary-text-color); }
       .ve-coal-note { grid-column: 1 / -1; color: var(--secondary-text-color); font-size: 0.9em; margin-top: -2px; }
+
+      .ve-sources { --ve-out: #3B7A12; --ve-in: #B45F00; font-family: Verdana, sans-serif; font-size: 18px; line-height: 1.35; }
+      .ve-sources--dark { --ve-out: #97C459; --ve-in: #EF9F27; }
+      .ve-sources .ve-out { color: var(--ve-out); }
+      .ve-sources .ve-in { color: var(--ve-in); }
+      .ve-src-title { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-weight: 700; }
+      .ve-src-head { font-size: 22px; margin-top: 10px; }
+      .ve-src-sub, .ve-src-note { font-size: 15px; color: var(--secondary-text-color); margin-top: 4px; line-height: 1.45; }
+      .ve-src { display: grid; grid-template-columns: 26px minmax(0, 1fr) 2.9em; align-items: center; gap: 10px; margin: 16px 0; }
+      .ve-src ha-icon { --mdc-icon-size: 25px; }
+      .ve-src-main { display: block; min-width: 0; }
+      .ve-src-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 5px; }
+      .ve-src-mw { color: var(--secondary-text-color); font-size: 15px; font-weight: 400; white-space: nowrap; }
+      .ve-src-bar { display: block; height: 11px; border-radius: 5px; background: var(--divider-color, #e0e0e0); overflow: hidden; }
+      .ve-src-bar span { display: block; height: 100%; }
+      .ve-src-pct { font-size: 21px; text-align: right; font-variant-numeric: tabular-nums; }
+      .ve-links { border-top: 1px solid var(--divider-color, #e0e0e0); margin-top: 18px; padding-top: 16px; }
+      .ve-links-key { display: flex; justify-content: space-between; font-size: 15px; margin-top: 6px; }
+      .ve-link { margin-top: 14px; }
+      .ve-link-mw { font-size: 16px; white-space: nowrap; color: var(--secondary-text-color); }
+      .ve-link-bar { display: block; position: relative; height: 11px; border-radius: 5px; background: var(--divider-color, #e0e0e0); }
+      .ve-link-bar span { position: absolute; top: 0; height: 100%; background: currentColor; }
+      .ve-link-bar::after { content: ""; position: absolute; left: 50%; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--primary-text-color); }
 
       /* ── Warning rows, status and issue times ── */
       .ve-incident-dot { background: var(--dot-colour); }

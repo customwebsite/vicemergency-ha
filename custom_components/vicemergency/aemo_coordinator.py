@@ -18,26 +18,34 @@ import aiohttp
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
+from homeassistant.helpers.sun import is_up
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
 from .const import (
     DEFAULT_AEMO_SCAN_INTERVAL,
     DOMAIN,
+    NEMWEB_DISPATCHIS_DIR,
     NEMWEB_MTPASA_DIR,
     NEMWEB_NOTICE_DIR,
+    NEMWEB_ROOFTOP_DIR,
     NEMWEB_SCADA_DIR,
 )
 from .feed.aemo import (
+    DISPATCHIS_PREFIX,
     MTPASA_PREFIX,
+    ROOFTOP_PREFIX,
     SCADA_PREFIX,
     AemoParseError,
     latest_file,
     notice_files,
+    parse_dispatchis_zip,
     parse_market_notice,
     parse_mtpasa_zip,
+    parse_rooftop_zip,
     parse_scada_zip,
     summarise,
+    summarise_sources,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -71,6 +79,10 @@ class AemoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._state: dict[str, Any] = {
             "scada": None,
             "scada_name": None,
+            "flows": None,
+            "flows_name": None,
+            "rooftop": None,
+            "rooftop_name": None,
             "outage": None,
             "outage_name": None,
             "notices": [],
@@ -123,6 +135,8 @@ class AemoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         changed = False
         for name, step in (
             ("scada", self._update_scada),
+            ("interstate", self._update_flows),
+            ("rooftop", self._update_rooftop),
             ("notices", self._update_notices),
             ("mtpasa", self._update_mtpasa),
         ):
@@ -146,6 +160,13 @@ class AemoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             now,
         )
         summary["errors"] = dict(self.errors)
+        summary["power_sources"] = summarise_sources(
+            self._state.get("scada"),
+            self._state.get("flows"),
+            self._state.get("rooftop"),
+            now,
+            dark=not is_up(self.hass, now),
+        )
         return summary
 
     async def _get(self, url: str, timeout: aiohttp.ClientTimeout) -> bytes:
@@ -170,6 +191,28 @@ class AemoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._state["scada"] = parsed
         self._state["scada_name"] = name
         return True
+
+    async def _update_report(self, key: str, url: str, prefix: str, parser: Any) -> bool:
+        """Fetch the newest file of a small report when it has changed."""
+        name = latest_file(await self._get_text(url, INDEX_TIMEOUT), prefix)
+        if not name:
+            raise AemoParseError(f"no {key} file in listing")
+        if name == self._state.get(f"{key}_name"):
+            return False
+        data = await self._get(url + name, SCADA_TIMEOUT)
+        self._state[key] = await self.hass.async_add_executor_job(parser, data)
+        self._state[f"{key}_name"] = name
+        return True
+
+    async def _update_flows(self, now: datetime) -> bool:
+        return await self._update_report(
+            "flows", NEMWEB_DISPATCHIS_DIR, DISPATCHIS_PREFIX, parse_dispatchis_zip
+        )
+
+    async def _update_rooftop(self, now: datetime) -> bool:
+        return await self._update_report(
+            "rooftop", NEMWEB_ROOFTOP_DIR, ROOFTOP_PREFIX, parse_rooftop_zip
+        )
 
     async def _update_mtpasa(self, now: datetime) -> bool:
         index = await self._get_text(NEMWEB_MTPASA_DIR, INDEX_TIMEOUT)
