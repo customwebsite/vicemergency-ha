@@ -166,6 +166,28 @@ cards:
       hours_to_show: 0
 ```
 
+### Map with small incident pins and a home pin
+
+The lock card keeps the map still until it is tapped, so scrolling the page never moves it. Clicking an incident in the summary card's list moves this map to it and colours its pin red; clicking the same incident again goes back to the normal view.
+
+```yaml
+type: custom:vicemergency-lock-card
+relock_seconds: 30    # optional
+marker_size: 28       # optional: incident pin size in px (Home Assistant's default is 48)
+home_pin: true        # optional: draw zones as a pin
+incident_zoom: 11     # optional: zoom when an incident is clicked
+card:
+  type: map
+  entities:
+    - zone.home
+  geo_location_sources:
+    - source: vicemergency
+      label_mode: icon   # the incident's icon instead of letters
+      focus: false       # keep the map centred on home
+  default_zoom: 8
+  hours_to_show: 0
+```
+
 ### Compact mode (no incident list)
 
 ```yaml

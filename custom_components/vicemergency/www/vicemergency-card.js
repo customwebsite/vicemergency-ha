@@ -18,10 +18,10 @@
  *                                #   (e.g. on an energy prices dashboard; same code as the tile)
  *   sources_only: false          # optional — show only Victoria's power sources and state flows
  *
- * @version 1.8.0
+ * @version 1.8.3
  */
 
-const CARD_VERSION = "1.8.0";
+const CARD_VERSION = "1.8.3";
 
 console.info(
   `%c VICEMERGENCY %c v${CARD_VERSION} `,
@@ -322,6 +322,14 @@ class VicEmergencyCard extends HTMLElement {
     this.querySelectorAll('[data-action="map"]').forEach((el) => {
       el.addEventListener("click", (e) => {
         if (e.target.closest("a")) return;
+        // A map in the lock card takes over: it moves to this incident and marks its pin
+        const { incidentId: id, lat, lon } = el.dataset;
+        if (lat && lon) {
+          const ev = new CustomEvent("vicemergency-show-incident", {
+            detail: { id, latitude: Number(lat), longitude: Number(lon) }, cancelable: true,
+          });
+          if (!window.dispatchEvent(ev)) return;
+        }
         let sibling = this.nextElementSibling;
         if (!sibling) sibling = this.parentElement?.nextElementSibling;
         if (sibling) sibling.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -713,7 +721,7 @@ class VicEmergencyCard extends HTMLElement {
       const dotColour = isWarning ? lm.colour : (isQuake ? groupMeta.colour : ft.dot);
 
       return `
-        <div class="ve-incident ${statusClass} ${inc.home_inside ? "ve-incident--inside" : ""} ${isMember ? "ve-incident--member" : ""}" data-action="map"
+        <div class="ve-incident ${statusClass} ${inc.home_inside ? "ve-incident--inside" : ""} ${isMember ? "ve-incident--member" : ""}" data-action="map" data-incident-id="${this._esc((inc.reports?.[0] || inc).id)}" data-lat="${this._esc(inc.latitude ?? "")}" data-lon="${this._esc(inc.longitude ?? "")}"
              title="${this._esc(inc.agency || "")}">
           <div class="ve-incident-dot ${isWarning ? "ve-dot-warning" : ""}" style="--dot-colour: ${dotColour}"></div>
           <div class="ve-incident-body">
@@ -1366,6 +1374,9 @@ class VicEmergencyCardEditor extends HTMLElement {
 //   type: custom:vicemergency-lock-card
 //   card: { type: map, ... }
 //   relock_seconds: 30   (optional)
+//   marker_size: 28      (optional, map cards: incident pin size in px)
+//   home_pin: true       (optional, map cards: draw zones as a pin)
+//   incident_zoom: 11    (optional, map cards: zoom when an incident is clicked in the list)
 // ───────────────────────────────────────────────────────────────
 
 class VicEmergencyLockCard extends HTMLElement {
@@ -1421,6 +1432,74 @@ class VicEmergencyLockCard extends HTMLElement {
     this._card = await helpers.createCardElement(this._config.card);
     if (this._hass) this._card.hass = this._hass;
     wrap.prepend(this._card);
+    this._styleMap();
+  }
+
+  // Map cards only: smaller incident pins (marker_size) and a real pin for home (home_pin)
+  async _styleMap() {
+    const { marker_size: size, home_pin: pin } = this._config;
+    const card = this._card;
+    if (!size && !pin) return;
+    // Set on the card itself: the map reads this size to place the pin tip
+    if (size) card.style.setProperty("--ha-marker-size", `${size}px`);
+    let root;
+    for (let i = 0; i < 100 && !root; i++) {
+      root = card.shadowRoot?.querySelector("ha-map")?.shadowRoot;
+      if (!root) await new Promise((r) => setTimeout(r, 100));
+    }
+    if (!root || card !== this._card) return;
+    const style = document.createElement("style");
+    style.textContent = `
+      ${size ? `ha-entity-marker {
+        --mdc-icon-size: ${Math.round(size * 0.64)}px;
+        --ha-marker-font-size: ${Math.round(size * 0.4)}px;
+        --ha-marker-border-width: 2px;
+      }` : ""}
+      ${pin ? `.zone-circle {
+        background: none !important; border: 0 !important; box-shadow: none !important; overflow: visible !important;
+        filter: drop-shadow(0 1px 2px rgba(0,0,0,0.45)); z-index: 2;
+      }
+      .zone-circle::before {
+        content: ""; position: absolute; box-sizing: border-box;
+        width: 30px; height: 30px; left: 3px; top: -18px;
+        background: var(--primary-color, #009ac7); border: 2px solid #fff;
+        border-radius: 50% 50% 50% 0; transform: rotate(-45deg);
+      }
+      .zone-circle ha-icon {
+        --mdc-icon-size: 18px; position: absolute; left: 9px; top: -12px;
+        width: 18px; height: 18px; display: flex; color: #fff;
+      }` : ""}`;
+    root.appendChild(style);
+  }
+
+  connectedCallback() {
+    this._onShow = this._onShow || ((e) => this._showIncident(e));
+    window.addEventListener("vicemergency-show-incident", this._onShow);
+  }
+
+  // Incident clicked in the list: centre the map on it and colour its pin.
+  // The same incident again goes back to the normal view.
+  _showIncident(e) {
+    const map = this._card?.shadowRoot?.querySelector("ha-map");
+    if (!map?.setView || !this.offsetParent) return;
+    e.preventDefault();
+    const { id, latitude, longitude } = e.detail;
+    const again = this._shownId === id;
+    this._shownId = again ? null : id;
+    const states = this._hass?.states || {};
+    const entity = again ? null : Object.keys(states).find((k) =>
+      k.startsWith("geo_location.") && String(states[k].attributes.incident_id) === id);
+    this._hitStyle?.remove();
+    if (entity) {
+      this._hitStyle = document.createElement("style");
+      this._hitStyle.textContent = `ha-entity-marker[entity-id="${entity}"] {
+        --ha-marker-color: #d32f2f; --ha-marker-background: #d32f2f; --primary-text-color: #fff; z-index: 3;
+      }`;
+      map.shadowRoot.appendChild(this._hitStyle);
+    }
+    if (again) map.fitMap({ unpause_autofit: true });
+    else map.setView([latitude, longitude], this._config.incident_zoom ?? 11);
+    this.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 
   _unlock() {
@@ -1441,6 +1520,7 @@ class VicEmergencyLockCard extends HTMLElement {
   }
 
   disconnectedCallback() {
+    window.removeEventListener("vicemergency-show-incident", this._onShow);
     this._lock();
   }
 }
